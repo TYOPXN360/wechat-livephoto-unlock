@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.12.1 (2026-12-30)
+
+**修复微信 8.0.81 朋友圈实况发表失败（“未能发表，轻触以再次尝试”）。**
+
+- 朋友圈草稿目录（`MultiPicFileHelper`）中的封面图 `pre_temp_sns_live_photo<md5>` 不带 `.jpg` 后缀，原 `ensureThumbFile` 漏扫导致缩略图未生成、CDN `field_thumbpath` 缺失。
+- 改为按 JPEG 魔数（`FF D8`）扫描草稿目录并自动缩放到 ≤ 960px 输出纯 JPEG 缩略图，同时增加 `MediaMetadataRetriever` 抽首帧兜底，确保缩略图必然生成且体积合规。
+
+---
+
+## v2.12.0 (2026-12-30)
+
+**适配微信 8.0.81（v3240）、修复启动卡死 ANR、全面优化相册打开速度。**
+
+- **修复 8.0.81 启动死锁 ANR**：移除主动重调 `MMKV.initialize(ctx)`，等待微信完成初始化后再以多进程模式打开；移除对 `MMKV.mmkvWithID` 全部重载的高频 Hook。
+- **修复 8.0.81 聊天查看门控与误 Hook**：`DexProbe` 泛化 `com.tencent.mm.storage.*` 并关联 `RepairerConfigC2CLiveImagePreview` 所在 dex，精准定位 `aw5.i`，消除误 Hook `lo5.f.a()V`（`AnimOutAction`）；反射快路径 + 单趟 `probeAll` 将冷启动探测从 ~2 秒降到毫秒级。
+- **解决打开相册加载慢**：新增 `LivePhotoMedia`（内存 LRU 缓存、跳过 PNG/GIF/WebP、头部 XMP 偏移直查、普通 JPEG `FF D9` 尾标秒排、修复 HEIC 误判、批量并发扫描与 64KB 流式提取/导出）。
+- 补齐 `RepairerConfig_SnsLivePhotoPreDownload`，`getCoreMetaData()` 返回合法元数据 JSON，精简日志且不在微信目录落盘缓存。
+
+---
+
 ## v2.11.1 (2026-09-13)
 
 **修正 `b(msg)` 语义反转 + `q1.B` 静态开关直置 + `iu.l1` 责任判定日志。**

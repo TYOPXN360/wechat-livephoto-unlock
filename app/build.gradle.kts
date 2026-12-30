@@ -2,26 +2,26 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-// 签名复用本机现成 keystore（与 classapp 同一套），不复制任何文件
+// 签名通过环境变量 KS_FILE / KS_PASS / KS_ALIAS 配置，默认读取项目根目录 ../release.keystore
 android {
     namespace = "me.livephoto.assist"
-    compileSdk = 37
+    compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
         applicationId = "me.livephoto.assist"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "2.11.1"
+        versionCode = 35
+        versionName = "2.12.1"
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("/mnt/TY/android/android-project/WIfikeyXposed/wifikeyxposed.keystore")
-            storePassword = "tyopxn360"
-            keyAlias = "tyopxn360"
-            keyPassword = "tyopxn360"
+            storeFile = file(System.getenv("KS_FILE") ?: "../release.keystore")
+            storePassword = System.getenv("KS_PASS") ?: "android"
+            keyAlias = System.getenv("KS_ALIAS") ?: "livephoto"
+            keyPassword = System.getenv("KS_PASS") ?: "android"
         }
     }
 
@@ -54,7 +54,10 @@ android {
 }
 
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(21)
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 dependencies {

@@ -14,6 +14,7 @@ local.properties
 # 系统
 .DS_Store
 *.keystore
+*.apk
 
 # Kotlin
 .kotlin/
