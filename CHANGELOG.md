@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.13.0 (2026-12-30)
+
+**Pixel / Android 17 视频适配（针对微信 8.0.81）。**
+
+- **修复 Pixel 相机视频在微信内播放发白**：忽略 ThumbPlayer 锐化参数并为 Surface 解码器请求 SDR 色彩转换，不影响微信自带 HDR 渲染。
+- **修复 Android 17 发送视频失败（红色感叹号 / 卡 1%、99%）**：软编（HEVC）时微信创建的无消费 dummy Surface 会令 `eglSwapBuffers` 阻塞，导致 30 秒超时；现对该 dummy Surface 的 `swapBuffers` 直接放行。
+- 实况的包装类 `b()` 校验（时长 / 比例 ratio error）继续放行。
+- 新增 GitHub Actions：推送 `v*` 标签自动构建并发布 APK。
+- 移除所有诊断日志，保持低风险。
+
+---
+
 ## v2.12.1 (2026-12-30)
 
 **修复微信 8.0.81 朋友圈实况发表失败（“未能发表，轻触以再次尝试”）。**

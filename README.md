@@ -24,6 +24,11 @@
    - 纯 LSPosed 方案（libxposed Modern API 102），不联网、不往微信数据目录写入缓存文件、精简日志输出。
    - 保留 Android 17 `SnsPublishLivePhotoItem` 跨进程 Parcelable 脱敏修复与 Tinker 真补丁自退位机制。
 
+6. **Pixel / Android 17 视频适配（v2.13.0）**
+   - 修复 Pixel 相机拍摄的视频在微信内自己点开播放发白（HDR/锐化链路）。
+   - 修复 Android 17 上发送视频失败（红色感叹号、卡 1% / 99%）：绕过软编 dummy Surface 的 `eglSwapBuffers` 阻塞。
+7. **自动构建发布**：推送 `v*` 标签由 GitHub Actions 构建并发布 APK（需在仓库 Secrets 配置 `KS_BASE64` / `KS_PASS` / `KS_ALIAS`）。
+
 ---
 
 ## ✅ 已验证功能矩阵

@@ -12,8 +12,8 @@ android {
         applicationId = "me.livephoto.assist"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "2.12.1"
+        versionCode = 39
+        versionName = "2.13.0"
     }
 
     signingConfigs {

@@ -472,10 +472,15 @@ class LivePhotoUnlockHook : XposedModule() {
             }
         }
 
+        // ----- 8. Pixel 视频播放发白修复（HDR->SDR）+ 发送失败诊断（beta） -----
+        val pixelStatus = runCatching { PixelVideoHelper.registerHooks(this, loader) }
+            .getOrElse { "pixelErr=${it.javaClass.simpleName}" }
+
         log(
             Log.INFO, TAG,
-            "ready v2.12.1: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
-                "remux=${resolvedRemux?.workerClass?.name}.${resolvedRemux?.chatMethod?.name}/${resolvedRemux?.snsMethod?.name}->${resolvedRemux?.resultName}"
+            "ready v2.13.0: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
+                "remux=${resolvedRemux?.workerClass?.name}.${resolvedRemux?.chatMethod?.name}/${resolvedRemux?.snsMethod?.name}->${resolvedRemux?.resultName}, " +
+                pixelStatus
         )
     }
 
