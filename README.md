@@ -24,10 +24,13 @@
    - 纯 LSPosed 方案（libxposed Modern API 102），不联网、不往微信数据目录写入缓存文件、精简日志输出。
    - 保留 Android 17 `SnsPublishLivePhotoItem` 跨进程 Parcelable 脱敏修复与 Tinker 真补丁自退位机制。
 
-6. **Pixel / Android 17 视频适配（v2.13.0）**
-   - 修复 Pixel 相机拍摄的视频在微信内自己点开播放发白（HDR/锐化链路）。
-   - 修复 Android 17 上发送视频失败（红色感叹号、卡 1% / 99%）：绕过软编 dummy Surface 的 `eglSwapBuffers` 阻塞。
-7. **自动构建发布**：推送 `v*` 标签由 GitHub Actions 构建并发布 APK（需在仓库 Secrets 配置 `KS_BASE64` / `KS_PASS` / `KS_ALIAS`）。
+6. **Pixel / Android 17 视频全适配（v2.13.0 – v2.16.0）**
+   - **彻底修复 Pixel 相机视频在微信内点开播放发白**：聊天视频播放器（`ThumbPlayerViewContainer`）统一使用 `ThumbPlayerSurfaceView` 走系统 HWC 渲染，解决普通 SDR（BT.709 Full Range）视频走 TextureView 泛白问题，同时 HDR 视频保持原色彩正常高亮；自动排除实况图播放器（`nc1`），保留其 TextureView 无缝过渡不闪烁。
+   - **修复 Android 17 上发送视频失败（红色感叹号、卡 1% / 99%）**：绕过软编 HEVC 离屏纹理模式下 dummy Surface 的 `eglSwapBuffers` 阻塞。
+7. **缩略图「实况」角标全覆盖（v2.14.0 – v2.16.0）**
+   - 朋友圈时间线单图与多图宫格、好友/群聊图片气泡、聊天「图片与视频」历史宫格（`MsgHistoryGalleryUI`）缩略图直接显示「实况」角标，无需点开大图；共享 1024 条内存 LRU 缓存，滑动复用自动重置不残留。
+8. **实况图点开自动播放一次（v2.15.0 – v2.16.0）**
+   - 支持朋友圈、好友/群聊以及聊天记录画廊，点开或左右滑动切换至实况图时自动播放一次（不循环、无闪烁），滑走或回收时自动取消未触发任务。
 
 ---
 
@@ -42,14 +45,18 @@
 | 聊天选择实况并发送（直通秒发） | ✅ |
 | 聊天接收查看与保存实况 | ✅ |
 | 朋友圈发表实况与查看播放 | ✅ |
+| 朋友圈 / 聊天 / 历史图片宫格缩略图实况角标 | ✅ |
+| 朋友圈 / 聊天实况图点开自动播放一次（不循环、零闪烁） | ✅ |
+| Pixel 相机普通 SDR & HDR 视频微信内播放不发白 | ✅ |
+| Android 17 聊天正常发送视频（无红感叹号） | ✅ |
 
 ---
 
 ## 📦 安装使用
 
-1. 前往 [**Releases**](../../releases) 下载最新的 `LivePhotoUnlock-Next-*.apk`
-2. **如已安装原版模块，请先卸载**（签名不同，无法直接覆盖）
-3. 安装 APK → 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock** → 作用域**仅勾选微信（`com.tencent.mm`）**
+1. **推荐（支持 LSPosed 自动更新）**：在 **LSPosed 管理器 → 仓库** 搜索 **LivePhotoUnlock Next**（包名 `io.github.livephotounlock.next`），或前往 [Xposed Module Repository](https://modules.lsposed.org/module/io.github.livephotounlock.next) / [官方发布仓库](https://github.com/Xposed-Modules-Repo/io.github.livephotounlock.next/releases) 下载安装
+2. **如已安装原版模块或旧包名 `me.livephoto.assist`，请先卸载**，再安装新包名版本，之后即可在 LSPosed 内直接覆盖更新
+3. 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock** → 作用域**仅勾选微信（`com.tencent.mm`）**
 4. 强行停止微信并重新打开即可生效
 5. 微信后续升级大版本前，建议先在 LSPosed 中临时关闭本模块
 

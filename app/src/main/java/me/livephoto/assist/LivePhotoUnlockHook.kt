@@ -476,11 +476,16 @@ class LivePhotoUnlockHook : XposedModule() {
         val pixelStatus = runCatching { PixelVideoHelper.registerHooks(this, loader) }
             .getOrElse { "pixelErr=${it.javaClass.simpleName}" }
 
+        val badgeStatus = runCatching { TimelineLiveBadge.registerHooks(this, loader) }
+            .getOrElse { "timelineBadge=err" }
+        val autoPlayStatus = runCatching { LivePhotoAutoPlay.registerHooks(this, loader) }
+            .getOrElse { "autoPlay=err" }
+
         log(
             Log.INFO, TAG,
-            "ready v2.13.0: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
+            "ready v2.16.0: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
                 "remux=${resolvedRemux?.workerClass?.name}.${resolvedRemux?.chatMethod?.name}/${resolvedRemux?.snsMethod?.name}->${resolvedRemux?.resultName}, " +
-                pixelStatus
+                "$pixelStatus, $badgeStatus, $autoPlayStatus"
         )
     }
 

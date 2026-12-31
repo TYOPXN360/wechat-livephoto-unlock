@@ -59,10 +59,13 @@ internal object PixelVideoHelper {
         Collections.newSetFromMap(WeakHashMap())
 
 
+    private const val CLS_TP_VIEW_CONTAINER = "com.tencent.mm.plugin.thumbplayer.view.ThumbPlayerViewContainer"
+
     fun registerHooks(module: XposedModule, loader: ClassLoader): String {
         val playbackFixed = hookThumbPlayerPlayback(module, loader)
         val sendFixed = hookTavSoftEncodeFix(module, loader)
-        return "pixelPlayback=$playbackFixed, tavSendFix=$sendFixed"
+        val surfaceViewFixed = hookForceSurfaceViewPlayback(module, loader)
+        return "pixelPlayback=$playbackFixed, tavSendFix=$sendFixed, surfaceView=$surfaceViewFixed"
     }
 
     private fun hookThumbPlayerPlayback(module: XposedModule, loader: ClassLoader): Boolean {
@@ -137,9 +140,6 @@ internal object PixelVideoHelper {
                         if (mime != null && mime.startsWith("video/") && !format.containsKey(KEY_COLOR_TRANSFER_REQUEST)) {
                             runCatching {
                                 format.setInteger(KEY_COLOR_TRANSFER_REQUEST, COLOR_TRANSFER_SDR_VIDEO)
-                                val w = runCatching { format.getInteger(MediaFormat.KEY_WIDTH) }.getOrDefault(0)
-                                val h = runCatching { format.getInteger(MediaFormat.KEY_HEIGHT) }.getOrDefault(0)
-                                module.log(Log.INFO, TAG, "tp hdr2sdr: mime=$mime ${w}x${h} transferReq=3")
                             }
                         }
                     }
@@ -220,5 +220,76 @@ internal object PixelVideoHelper {
         }
 
         return writerHooked && renderHooked
+    }
+
+    /** 仅对普通视频播放器的 ThumbPlayerViewContainer 强制 SurfaceView，排除实况图播放器（nc1 / player）以免 SurfaceView 挖洞黑闪 */
+    private val videoPlayerContainers: MutableSet<Any> =
+        Collections.newSetFromMap(WeakHashMap())
+
+    /**
+     * 修复 Pixel 相机普通 SDR 视频（BT.709 Full Range, dataspace=0x08C10000）在微信聊天内播放发白：
+     * 微信对 HDR 视频自动切换到 ThumbPlayerSurfaceView（走 HWC/SurfaceFlinger，色彩正常），
+     * 但对普通 SDR 视频默认走 TextureView（ThumbPlayerVideoView -> HWUI/Vulkan），
+     * 在 Pixel 上对 BT.709 Full Range 视频会出现发白泛灰。
+     * 注意：实况图播放器（nc1 / com.tencent.mm.player）同样使用 ThumbPlayerViewContainer，
+     * 必须排除实况图播放器，保留其 TextureView 无缝过渡，否则打开实况图会产生 SurfaceView 挖洞黑闪。
+     */
+    private fun hookForceSurfaceViewPlayback(module: XposedModule, loader: ClassLoader): Boolean {
+        return runCatching {
+            val cls = Class.forName(CLS_TP_VIEW_CONTAINER, false, loader)
+            val switchToSurface = cls.getDeclaredMethod("n").apply { isAccessible = true }
+            val switchToTexture = cls.getDeclaredMethod("o").apply { isAccessible = true }
+            val ctor = cls.getDeclaredConstructor(
+                android.content.Context::class.java,
+                android.util.AttributeSet::class.java,
+                Int::class.javaPrimitiveType
+            )
+
+            module.hook(ctor)
+                .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                .intercept { chain ->
+                    val res = chain.proceed()
+                    runCatching {
+                        val self = chain.getThisObject()
+                        if (self != null && !isLivePhotoPlayerStack()) {
+                            synchronized(videoPlayerContainers) {
+                                videoPlayerContainers.add(self)
+                            }
+                            switchToSurface.invoke(self)
+                        }
+                    }
+                    res
+                }
+
+            module.hook(switchToTexture)
+                .setPriority(XposedInterface.PRIORITY_HIGHEST)
+                .intercept { chain ->
+                    val self = chain.getThisObject()
+                    val isVideoPlayer = self != null && synchronized(videoPlayerContainers) {
+                        videoPlayerContainers.contains(self)
+                    }
+                    if (isVideoPlayer) null else chain.proceed()
+                }
+
+            true
+        }.getOrElse {
+            module.log(Log.WARN, TAG, "pixel: force SurfaceView hook skipped: ${it.message}")
+            false
+        }
+    }
+
+    private fun isLivePhotoPlayerStack(): Boolean {
+        val stack = Throwable().stackTrace
+        val limit = minOf(stack.size, 18)
+        for (i in 1 until limit) {
+            val clsName = stack[i].className
+            if (clsName.startsWith("nc1.") ||
+                clsName.startsWith("com.tencent.mm.player.") ||
+                clsName.startsWith("cs3.")
+            ) {
+                return true
+            }
+        }
+        return false
     }
 }

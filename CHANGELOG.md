@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.16.0 (2026-12-31)
+
+**上架 LSPosed 官方仓库 + 聊天实况播放零闪烁 + 历史图片宫格实况角标 + 流畅度优化。**
+
+- **包名规范化**：`applicationId` 改为 `io.github.livephotounlock.next`，正式接入 Xposed Module Repository，支持 LSPosed 管理器在线接收更新。
+- **修复聊天点开实况图闪烁**：`PixelVideoHelper` 排除实况图播放器（`nc1` / `com.tencent.mm.player` / `cs3`），保留其 `TextureView` 无缝过渡，避免 `SurfaceView` 挖洞黑闪；普通视频与 HDR 视频继续走 `SurfaceView`（不发白）。
+- **新增聊天「图片与视频」历史宫格实况角标**：适配 `MsgHistoryGalleryUI`（`o61.mb` + `yq5.f2` + `pq5.j0`），宫格缩略图叠加「实况」胶囊角标，复用自动隐藏不残留。
+- **流畅度优化**：聊天窗口与历史宫格共享 1024 条 `msgId` 内存 LRU 缓存避免反复正则解析 XML；自动播放增加 220ms 过渡延迟并在滑走（`l()`）/ 回收（`recycle()`）时自动取消未触发任务。
+
+---
+
+## v2.15.0 (2026-12-30)
+
+**实况照片点开自动播放一次（不循环）。**
+
+- 新增 `LivePhotoAutoPlay`：支持朋友圈（`FlexibleLivePhotoView`）、好友/群聊（`aw5.m0`）及聊天记录画廊（`sq5.e2`），点开或左右滑动切换时自动播放一次并停止。
+
+---
+
+## v2.14.2 (2026-12-30)
+
+**彻底修复 Pixel 普通 SDR 视频在微信聊天内播放发白。**
+
+- 在 `ThumbPlayerViewContainer` 中默认切换至 `ThumbPlayerSurfaceView` 走系统 HWC 渲染，解决 Pixel 相机 `BT.709 Full Range` 视频走 `TextureView` 发白泛灰问题，HDR 视频继续保持正常原色彩高亮；清理多余运行日志。
+
+---
+
+## v2.14.0 – v2.14.1 (2026-12-30)
+
+**朋友圈与好友/群聊缩略图直接显示「实况」角标。**
+
+- 新增 `TimelineLiveBadge`：朋友圈时间线单图（`vo.e`）、多图逐张（`vo.g`）、多图批量（`vo.h`）直接显示微信自带实况角标；好友/群聊图片气泡（`ChattingImgMvvmView.setItemTag`）解析消息 XML（兼容子元素与属性格式），左上角叠加轻量级「实况」胶囊角标。
+
+---
+
 ## v2.13.0 (2026-12-30)
 
 **Pixel / Android 17 视频适配（针对微信 8.0.81）。**
