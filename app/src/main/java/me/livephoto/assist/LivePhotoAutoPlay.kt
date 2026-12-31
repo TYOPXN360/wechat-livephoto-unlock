@@ -32,6 +32,7 @@ internal object LivePhotoAutoPlay {
         "com.tencent.mm.plugin.sns.ui.improve.view.flexible.FlexibleLivePhotoView"
     private const val CLS_CHAT_LIVE_LAYER = "aw5.m0"
     private const val CLS_HISTORY_LIVE_LAYER = "sq5.e2"
+    private const val CLS_PICKER_PREVIEW_LIVE_LAYER = "v14.y"
     private const val CHAT_PLAY_DELAY_MS = 220L
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -41,7 +42,8 @@ internal object LivePhotoAutoPlay {
         val snsOk = hookSnsAutoPlay(module, loader)
         val chatOk = hookMediaGalleryLayer(module, loader, CLS_CHAT_LIVE_LAYER, "E0")
         val historyOk = hookMediaGalleryLayer(module, loader, CLS_HISTORY_LIVE_LAYER, "F0")
-        return "autoPlay(sns=$snsOk,chat=$chatOk,hist=$historyOk)"
+        val pickerOk = hookPickerPreviewLayer(module, loader)
+        return "autoPlay(sns=$snsOk,chat=$chatOk,hist=$historyOk,picker=$pickerOk)"
     }
 
     private fun hookSnsAutoPlay(module: XposedModule, loader: ClassLoader): Boolean {
@@ -144,6 +146,61 @@ internal object LivePhotoAutoPlay {
             true
         }.getOrElse {
             module.log(Log.WARN, TAG, "chat auto-play ($className) hook skipped: ${it.message}")
+            false
+        }
+    }
+
+    /**
+     * 新版聊天相册预览（LocalMediaPreviewUI -> v14.y / LocalMediaPreviewLivePhotoFeature$LivePhotoLayer）：
+     * 页面选中 o() 后延迟 220ms 置 pendingPlay(u)=true 并调用 h()；
+     * 若实况视频已就绪则立即单次播放并由微信自动将 u 复位为 false（不循环）；
+     * 若尚未解析完成则等解析回调自动触发 h() 单次播放；滑走 m() 或销毁 a() 时取消待播任务。
+     */
+    private fun hookPickerPreviewLayer(module: XposedModule, loader: ClassLoader): Boolean {
+        return runCatching {
+            val cls = Class.forName(CLS_PICKER_PREVIEW_LIVE_LAYER, false, loader)
+            val methodOnActive = cls.getDeclaredMethod("o").apply { isAccessible = true }
+            val methodTryPlay = cls.getDeclaredMethod("h").apply { isAccessible = true }
+            val fieldPendingPlay = cls.getDeclaredField("u").apply { isAccessible = true }
+            val fieldActive = cls.getDeclaredField("t").apply { isAccessible = true }
+
+            module.hook(methodOnActive)
+                .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                .intercept { chain ->
+                    val res = chain.proceed()
+                    val self = chain.getThisObject()
+                    if (self != null) {
+                        cancelPending(self)
+                        val task = Runnable {
+                            synchronized(pendingTasks) { pendingTasks.remove(self) }
+                            runCatching {
+                                if (fieldActive.getBoolean(self)) {
+                                    fieldPendingPlay.setBoolean(self, true)
+                                    methodTryPlay.invoke(self)
+                                }
+                            }
+                        }
+                        synchronized(pendingTasks) { pendingTasks[self] = task }
+                        mainHandler.postDelayed(task, CHAT_PLAY_DELAY_MS)
+                    }
+                    res
+                }
+
+            for (cancelName in arrayOf("m", "a")) {
+                runCatching {
+                    val m = cls.getDeclaredMethod(cancelName).apply { isAccessible = true }
+                    module.hook(m)
+                        .setPriority(XposedInterface.PRIORITY_DEFAULT)
+                        .intercept { chain ->
+                            chain.getThisObject()?.let { cancelPending(it) }
+                            chain.proceed()
+                        }
+                }
+            }
+
+            true
+        }.getOrElse {
+            module.log(Log.WARN, TAG, "picker preview auto-play hook skipped: ${it.message}")
             false
         }
     }

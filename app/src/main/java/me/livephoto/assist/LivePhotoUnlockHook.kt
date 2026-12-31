@@ -313,12 +313,18 @@ class LivePhotoUnlockHook : XposedModule() {
             }
         }
 
-        // ----- 4. 聊天实况查看门控（RepairerConfigC2CLiveImagePreview.c() + gate.a()Z + gate.b(msg)Z） -----
-        runCatching {
-            val cfg = Class.forName(CLS_PREVIEW_CFG, false, loader)
-            val c = cfg.declaredMethods.firstOrNull { it.name == "c" && it.parameterTypes.isEmpty() }
-            if (c != null) {
-                hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> 1 }
+        // ----- 4. 聊天实况查看与发送门控（RepairerConfig 默认值 + gate.a()Z + gate.b(msg)Z） -----
+        for (cfgName in arrayOf(
+            CLS_PREVIEW_CFG,
+            CLS_SEND_CFG,
+            CLS_ALBUM_AUTO_CFG
+        )) {
+            runCatching {
+                val cfg = Class.forName(cfgName, false, loader)
+                val c = cfg.declaredMethods.firstOrNull { it.name == "c" && it.parameterTypes.isEmpty() }
+                if (c != null) {
+                    hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> 1 }
+                }
             }
         }
 
@@ -472,7 +478,32 @@ class LivePhotoUnlockHook : XposedModule() {
             }
         }
 
-        // ----- 8. Pixel 视频播放发白修复（HDR->SDR）+ 发送失败诊断（beta） -----
+        // ----- 8. 新版聊天相册（LocalMediaPickerUI）实况模式兜底放行 -----
+        val pickerLiveHooked = runCatching {
+            val pickerCls = Class.forName(CLS_LOCAL_MEDIA_PICKER_UI, false, loader)
+            val onCreate = pickerCls.getDeclaredMethod("onCreate", android.os.Bundle::class.java)
+            hook(onCreate)
+                .setPriority(PRIORITY_HIGHEST)
+                .intercept { chain ->
+                    runCatching {
+                        val act = chain.getThisObject() as? android.app.Activity
+                        val intent = act?.intent
+                        if (intent != null) {
+                            val provider = intent.getStringExtra(EXTRA_PICKER_PROVIDER)
+                            if (provider == CLS_CHATTING_PICKER_PROVIDER) {
+                                val curMode = intent.getStringExtra(EXTRA_PICKER_LIVE_MODE)
+                                if (curMode != "ENABLED_AUTO") {
+                                    intent.putExtra(EXTRA_PICKER_LIVE_MODE, "ENABLED_AUTO")
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            true
+        }.getOrDefault(false)
+
+        // ----- 9. Pixel 视频兼容 + 缩略图实况角标 + 实况图单次自动播放 -----
         val pixelStatus = runCatching { PixelVideoHelper.registerHooks(this, loader) }
             .getOrElse { "pixelErr=${it.javaClass.simpleName}" }
 
@@ -483,9 +514,9 @@ class LivePhotoUnlockHook : XposedModule() {
 
         log(
             Log.INFO, TAG,
-            "ready v2.16.0: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
+            "ready v2.16.1: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
                 "remux=${resolvedRemux?.workerClass?.name}.${resolvedRemux?.chatMethod?.name}/${resolvedRemux?.snsMethod?.name}->${resolvedRemux?.resultName}, " +
-                "$pixelStatus, $badgeStatus, $autoPlayStatus"
+                "pickerLive=$pickerLiveHooked, $pixelStatus, $badgeStatus, $autoPlayStatus"
         )
     }
 
@@ -1029,6 +1060,12 @@ class LivePhotoUnlockHook : XposedModule() {
         private const val CLS_CONT = "kotlin.coroutines.Continuation"
         private const val CLS_PROVIDER = "com.tencent.mm.plugin.recordvideo.jumper.RecordConfigProvider"
         private const val CLS_PREVIEW_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveImagePreview"
+        private const val CLS_SEND_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveImageSend"
+        private const val CLS_ALBUM_AUTO_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveAlbumAutoEnableConfig"
+        private const val CLS_LOCAL_MEDIA_PICKER_UI = "com.tencent.mm.plugin.picker.LocalMediaPickerUI"
+        private const val CLS_CHATTING_PICKER_PROVIDER = "com.tencent.mm.plugin.picker.scene.chatting.ChattingLocalMediaPickerFeatureProvider"
+        private const val EXTRA_PICKER_PROVIDER = "local_media_picker_feature_provider"
+        private const val EXTRA_PICKER_LIVE_MODE = "local_media_picker_live_photo_mode"
         private const val PKG_STORAGE_PREFIX = "com.tencent.mm.storage."
 
         /** 合法核心元数据（使包装类 <clinit> 原生校验通过，避免 JSONException 与异常上报） */

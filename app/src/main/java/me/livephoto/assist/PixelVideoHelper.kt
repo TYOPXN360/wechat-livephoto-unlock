@@ -251,7 +251,7 @@ internal object PixelVideoHelper {
                     val res = chain.proceed()
                     runCatching {
                         val self = chain.getThisObject()
-                        if (self != null && !isLivePhotoPlayerStack()) {
+                        if (self != null && isVideoPlayerStack()) {
                             synchronized(videoPlayerContainers) {
                                 videoPlayerContainers.add(self)
                             }
@@ -278,18 +278,34 @@ internal object PixelVideoHelper {
         }
     }
 
-    private fun isLivePhotoPlayerStack(): Boolean {
+    /**
+     * 仅对普通视频播放器（聊天视频 / 聊天记录视频 / 收藏视频）返回 true，
+     * 明确排除所有实况图与相册预览播放器（ImagePreviewUI / LocalMediaPreviewUI / nc1 / cs3 / et.z），
+     * 避免 SurfaceView 挖洞黑闪。
+     */
+    private fun isVideoPlayerStack(): Boolean {
         val stack = Throwable().stackTrace
         val limit = minOf(stack.size, 18)
+        var matchedVideoPlayer = false
         for (i in 1 until limit) {
             val clsName = stack[i].className
             if (clsName.startsWith("nc1.") ||
                 clsName.startsWith("com.tencent.mm.player.") ||
-                clsName.startsWith("cs3.")
+                clsName.startsWith("cs3.") ||
+                clsName.startsWith("et.") ||
+                clsName.startsWith("com.tencent.mm.plugin.gallery.") ||
+                clsName.startsWith("com.tencent.mm.plugin.picker.")
             ) {
-                return true
+                return false
+            }
+            if (clsName.startsWith("com.tencent.mm.ui.chatting.gallery.bi") ||
+                clsName.startsWith("ps5.") ||
+                clsName.startsWith("vv5.") ||
+                clsName.startsWith("com.tencent.mm.plugin.fav.ui.")
+            ) {
+                matchedVideoPlayer = true
             }
         }
-        return false
+        return matchedVideoPlayer
     }
 }

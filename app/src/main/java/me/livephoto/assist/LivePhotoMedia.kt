@@ -310,15 +310,121 @@ internal object LivePhotoMedia {
         }
     }
 
-    /** 流式拼接 imgFile[0..imgLen) + videoFile 到 dst，用于 exportLivePhoto */
+    private val XMP_APP1_PREFIX = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(Charsets.US_ASCII)
+
+    /** 构建标准 Google Motion Photo 1.0 的 APP1 XMP 段（供 Google 相册及各系统相册原生识别播放） */
+    internal fun buildMotionPhotoXmpSegment(videoLength: Long): ByteArray {
+        val xmp = "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>" +
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Adobe XMP Core 5.1.0-jc003\">" +
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">" +
+            "<rdf:Description rdf:about=\"\"" +
+            " xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\"" +
+            " xmlns:Container=\"http://ns.google.com/photos/1.0/container/\"" +
+            " xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\"" +
+            " GCamera:MotionPhoto=\"1\"" +
+            " GCamera:MotionPhotoVersion=\"1\"" +
+            " GCamera:MotionPhotoPresentationTimestampUs=\"-1\">" +
+            "<Container:Directory><rdf:Seq>" +
+            "<rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\"/></rdf:li>" +
+            "<rdf:li rdf:parseType=\"Resource\"><Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"$videoLength\" Item:Padding=\"0\"/></rdf:li>" +
+            "</rdf:Seq></Container:Directory>" +
+            "</rdf:Description></rdf:RDF></x:xmpmeta>" +
+            "<?xpacket end=\"w\"?>"
+        val xmpBytes = xmp.toByteArray(Charsets.UTF_8)
+        val segLen = 2 + XMP_APP1_PREFIX.size + xmpBytes.size
+        val out = ByteArray(2 + segLen)
+        out[0] = 0xFF.toByte()
+        out[1] = 0xE1.toByte()
+        out[2] = ((segLen ushr 8) and 0xFF).toByte()
+        out[3] = (segLen and 0xFF).toByte()
+        System.arraycopy(XMP_APP1_PREFIX, 0, out, 4, XMP_APP1_PREFIX.size)
+        System.arraycopy(xmpBytes, 0, out, 4 + XMP_APP1_PREFIX.size, xmpBytes.size)
+        return out
+    }
+
+    /** 流式拼接 imgFile[0..imgLen)（注入标准 Google Motion Photo XMP）+ videoFile 到 dst，用于 exportLivePhoto */
     fun streamConcat(imgFile: File, imgLen: Long, videoFile: File, videoOffset: Long, dst: File): Boolean {
-        if (!imgFile.isFile || !videoFile.isFile || imgLen <= 0L) return false
+        if (!imgFile.isFile || !videoFile.isFile || imgLen <= 2L) return false
+        val videoLen = videoFile.length() - videoOffset
+        if (videoLen <= 0L) return false
         return try {
             dst.parentFile?.mkdirs()
             val buf = ByteArray(COPY_BUF_SIZE)
+            val xmpSeg = buildMotionPhotoXmpSegment(videoLen)
             FileOutputStream(dst).use { fos ->
                 RandomAccessFile(imgFile, "r").use { raf ->
-                    var rem = imgLen
+                    // 校验 JPEG SOI (FF D8)
+                    val soi = ByteArray(2)
+                    raf.readFully(soi)
+                    fos.write(soi)
+                    var pos = 2L
+                    var xmpWritten = false
+                    if (soi[0] == 0xFF.toByte() && soi[1] == 0xD8.toByte()) {
+                        // 遍历 JPEG 头部段：保留 APP0/Exif，剥离旧的 MotionPhoto/MicroVideo XMP，并注入精确长度的新 XMP
+                        while (pos + 4L <= imgLen) {
+                            raf.seek(pos)
+                            val b0 = raf.read()
+                            if (b0 != 0xFF) break
+                            var marker = raf.read()
+                            while (marker == 0xFF && pos + 2L < imgLen) {
+                                pos++
+                                marker = raf.read()
+                            }
+                            if (marker == -1 || marker == 0xDA || marker == 0xD9 || marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD7) {
+                                break
+                            }
+                            val lenHi = raf.read()
+                            val lenLo = raf.read()
+                            if (lenHi == -1 || lenLo == -1) break
+                            val segLen = (lenHi shl 8) or lenLo
+                            val totalSeg = 2L + segLen.toLong()
+                            if (segLen < 2 || pos + totalSeg > imgLen) break
+
+                            val isApp0 = marker == 0xE0
+                            var isOldMotionXmp = false
+                            var isExif = false
+                            if (marker == 0xE1 && segLen > 8) {
+                                val probeLen = minOf(segLen - 2, 4096)
+                                val probe = ByteArray(probeLen)
+                                raf.readFully(probe)
+                                if (probeLen >= 6 && probe[0] == 'E'.code.toByte() && probe[1] == 'x'.code.toByte() &&
+                                    probe[2] == 'i'.code.toByte() && probe[3] == 'f'.code.toByte() &&
+                                    probe[4] == 0.toByte() && probe[5] == 0.toByte()
+                                ) {
+                                    isExif = true
+                                } else if (probeLen >= XMP_APP1_PREFIX.size &&
+                                    probe.copyOfRange(0, XMP_APP1_PREFIX.size).contentEquals(XMP_APP1_PREFIX)
+                                ) {
+                                    val xmlStr = String(probe, XMP_APP1_PREFIX.size, probeLen - XMP_APP1_PREFIX.size, Charsets.UTF_8)
+                                    if (xmlStr.contains("MotionPhoto") || xmlStr.contains("MicroVideo") || xmlStr.contains("Container:Directory")) {
+                                        isOldMotionXmp = true
+                                    }
+                                }
+                            }
+
+                            if (!isApp0 && !isExif && !xmpWritten) {
+                                fos.write(xmpSeg)
+                                xmpWritten = true
+                            }
+                            if (!isOldMotionXmp) {
+                                raf.seek(pos)
+                                var remSeg = totalSeg
+                                while (remSeg > 0L) {
+                                    val n = raf.read(buf, 0, minOf(buf.size.toLong(), remSeg).toInt())
+                                    if (n <= 0) break
+                                    fos.write(buf, 0, n)
+                                    remSeg -= n
+                                }
+                            }
+                            pos += totalSeg
+                        }
+                        if (!xmpWritten) {
+                            fos.write(xmpSeg)
+                        }
+                    }
+                    // 流式拷贝剩余 JPEG 图像数据 [pos, imgLen)
+                    raf.seek(pos)
+                    var rem = imgLen - pos
                     while (rem > 0L) {
                         val n = raf.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
                         if (n <= 0) break
@@ -326,6 +432,7 @@ internal object LivePhotoMedia {
                         rem -= n
                     }
                 }
+                // 流式追加 MP4 视频数据
                 RandomAccessFile(videoFile, "r").use { raf ->
                     raf.seek(videoOffset)
                     while (true) {

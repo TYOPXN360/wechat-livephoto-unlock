@@ -51,7 +51,8 @@ class Probe8081Test {
             // Streaming export concat
             val exported = File(dir, "exported.jpg")
             assertTrue(LivePhotoMedia.streamConcat(fPixel, offPixel, extracted, 0L, exported))
-            assertEquals(pixelJpeg.size.toLong(), exported.length())
+            assertTrue(LivePhotoMedia.isMotionPhotoFile(exported.absolutePath))
+            assertEquals(exported.length() - mp4.size, LivePhotoMedia.findVideoOffset(exported))
 
             // 2. Motion Photo v1 (MicroVideoOffset)
             val xmpV1 = """<x:xmpmeta><rdf:RDF><rdf:Description GCamera:MicroVideo="1" GCamera:MicroVideoOffset="${mp4.size}"/></rdf:RDF></x:xmpmeta>"""
@@ -78,6 +79,47 @@ class Probe8081Test {
             // 7. PNG screenshot skipped immediately
             val fPng = File(dir, "screenshot.png").apply { writeBytes(pixelJpeg) }
             assertFalse(LivePhotoMedia.isMotionPhotoFile(fPng.absolutePath))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportInjectsValidGoogleMotionPhotoXmp() {
+        val dir = createTempDir("lp-xmp")
+        try {
+            val mp4 = buildFakeMp4(durationMs = 2000L, width = 1080, height = 1440)
+            val videoFile = File(dir, "vid.mp4").apply { writeBytes(mp4) }
+
+            // 构造带 APP0 + Exif APP1 + 旧 MotionPhoto XMP + SOS 数据的标准 JPEG
+            val exifPayload = "Exif\u0000\u0000MM\u0000*".toByteArray(Charsets.ISO_8859_1)
+            val oldXmpPayload = ("http://ns.adobe.com/xap/1.0/\u0000" +
+                "<x:xmpmeta><rdf:Description GCamera:MotionPhoto=\"1\" Item:Length=\"99999\"/></x:xmpmeta>").toByteArray(Charsets.UTF_8)
+            val imgOut = ByteArrayOutputStream()
+            imgOut.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+            // APP0
+            imgOut.write(byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0x00, 0x04, 0x4A, 0x46))
+            // APP1 Exif
+            imgOut.write(byteArrayOf(0xFF.toByte(), 0xE1.toByte(), ((exifPayload.size + 2) ushr 8).toByte(), ((exifPayload.size + 2) and 0xFF).toByte()))
+            imgOut.write(exifPayload)
+            // APP1 Old MotionPhoto XMP (should be stripped)
+            imgOut.write(byteArrayOf(0xFF.toByte(), 0xE1.toByte(), ((oldXmpPayload.size + 2) ushr 8).toByte(), ((oldXmpPayload.size + 2) and 0xFF).toByte()))
+            imgOut.write(oldXmpPayload)
+            // SOS + scan data + EOI
+            imgOut.write(byteArrayOf(0xFF.toByte(), 0xDA.toByte(), 0x00, 0x04, 0x01, 0x02, 0x11, 0x22, 0xFF.toByte(), 0xD9.toByte()))
+            val imgFile = File(dir, "cover.jpg").apply { writeBytes(imgOut.toByteArray()) }
+
+            val outFile = File(dir, "exported.jpg")
+            assertTrue(LivePhotoMedia.streamConcat(imgFile, imgFile.length(), videoFile, 0L, outFile))
+
+            val bytes = outFile.readBytes()
+            val text = String(bytes, Charsets.ISO_8859_1)
+            assertTrue("Exif should be preserved", text.contains("Exif\u0000\u0000"))
+            assertFalse("Old stale Item:Length should be stripped", text.contains("Item:Length=\"99999\""))
+            assertTrue("GCamera:MotionPhoto=1 missing", text.contains("GCamera:MotionPhoto=\"1\""))
+            assertTrue("Exact Item:Length missing", text.contains("Item:Length=\"${mp4.size}\""))
+            assertTrue("Exported file should be recognized as Motion Photo", LivePhotoMedia.isMotionPhotoFile(outFile.absolutePath))
+            assertEquals(outFile.length() - mp4.size, LivePhotoMedia.findVideoOffset(outFile))
         } finally {
             dir.deleteRecursively()
         }

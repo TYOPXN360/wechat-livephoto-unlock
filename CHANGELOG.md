@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.16.1 (2027-01-01)
+
+**适配微信新版聊天相册（`LocalMediaPickerUI`）+ 朋友圈相册预览零闪烁 + 导出实况图支持 Google 相册原生播放。**
+
+- **修复新版聊天相册看不到实况图 / 无角标**：hook `RepairerConfigC2CLiveImageSend` 与 `RepairerConfigC2CLiveAlbumAutoEnableConfig` 默认值，并在 `LocalMediaPickerUI.onCreate` 兜底放行 `local_media_picker_live_photo_mode = ENABLED_AUTO`，避免云控覆盖导致聊天相册跳过实况扫描。
+- **新增新版聊天相册预览自动播放一次**：适配 `LocalMediaPreviewUI`（`v14.y`），点开或左右切页自动播放一次（不循环），滑走或销毁自动取消待播任务。
+- **修复朋友圈发动态相册预览实况图闪烁**：`PixelVideoHelper` 的 `SurfaceView` 切换逻辑从黑名单改为严格白名单，仅对普通视频播放器（聊天视频、历史视频、收藏视频）生效，彻底排除 `ImagePreviewUI` / `LocalMediaPreviewUI` 及全部实况图播放器。
+- **修复保存的实况图在 Google 相册不会动**：`LivePhotoMedia.streamConcat` 导出拼接时自动往 JPEG 头部注入标准 **Google Motion Photo 1.0 XMP** 元数据（保留 Exif、剥离过期 MotionPhoto XMP、精确写入追加 MP4 的 `Item:Length`），保存后在 Google 相册及各系统相册均可直接识别播放。
+
+---
+
 ## v2.16.0 (2026-12-31)
 
 **上架 LSPosed 官方仓库 + 聊天实况播放零闪烁 + 历史图片宫格实况角标 + 流畅度优化。**

@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.livephotounlock.next"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "2.16.0"
+        versionCode = 56
+        versionName = "2.16.1"
     }
 
     signingConfigs {
