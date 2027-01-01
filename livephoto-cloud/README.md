@@ -76,13 +76,16 @@ RepairerConfig_TextStatus_Gallery_LivePhoto_Enable_Int
 
 `RepairerConfig_Chatting_C2C_Live_Hevc_Soft_Encode` 是编码策略而非功能开关，不在此模块的修改范围内。
 
-## 一次性使用流程
+## 开启飞行模式：一次性写入流程
 
-1. 在 LSPosed/Vector 管理器中启用 `LivePhotoCloud`。
-2. 作用域只勾选微信 `com.tencent.mm`（主进程）。
-3. 启动微信，等待 `实况云控已全部写入成功` 的 Toast。
-4. 回到管理器取消本模块的微信作用域。
-5. 重启微信（强行停止后重新打开）。云控值继续生效。
+1. 在 LSPosed/Vector 中启用 `LivePhotoCloud`，作用域只勾选微信 `com.tencent.mm`（主进程）。
+2. 开启飞行模式。
+3. 进入微信，等待 `实况云控已全部写入成功` 的 Toast。
+4. 强制停止微信。
+5. 关闭飞行模式。
+6. 再次启动微信。
+
+写入成功后，请在 LSPosed/Vector 中取消本模块的微信作用域；建议在步骤 4 之后、步骤 6 之前完成，这样最后的启动不会再次触发写入。云控值会保留到下一次微信升级或清除微信数据前。
 
 如果模块保持在作用域内，每次微信主进程启动都会再次写入并弹出提示。看到成功后建议立即关闭作用域。
 

@@ -64,13 +64,21 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 ## 安装与使用
 
 1. 在 KernelSU Manager 中刷入 `ksu-livephoto-oem` 构建产物并重启设备。
-2. 安装脚本按微信 8.0.82 的厂商/API 白名单判断。名单外或 API 低于门槛时，会自动安装随包的 `livephoto-cloud` APK，并在安装日志中打印一次性步骤。
-3. 非白名单设备需要支持 libxposed API 102 的 LSPosed/Vector：启用 `LivePhotoCloud`，作用域只勾选微信（`com.tencent.mm`）。
-4. 启动微信，等待 `实况云控已全部写入成功` 的 Toast 出现；然后取消该模块的微信作用域，并重启微信。云控开关会保留到下一次微信升级前。
-5. 白名单设备不需要、也不会自动安装 `livephoto-cloud`。具体门槛见 KernelSU README。
-6. 如果自动安装失败，APK 位于 `/data/adb/modules/WeChatLivePhotoUnlock/tools/livephoto-cloud.apk`，可以在安装日志确认后手动安装。
+2. 安装脚本按微信 8.0.82 的厂商/API 白名单判断。名单外或 API 低于门槛时，会自动安装随包的 `livephoto-cloud` APK，并在安装日志中打印首次使用步骤。白名单设备不需要、也不会自动安装它；具体门槛见 KernelSU README。
+3. 如果自动安装失败，APK 位于 `/data/adb/modules/WeChatLivePhotoUnlock/tools/livephoto-cloud.apk`，可以在安装日志确认后手动安装。
 
-注意：KernelSU 模块的 boot classpath 修改本身需要重启才能生效；安装脚本只负责安装 `livephoto-cloud`，不会替你在 LSPosed/Vector 中启用它。
+### 开启飞行模式：非白名单用户首次写入
+
+1. 在 LSPosed/Vector 中启用 `LivePhotoCloud`，作用域只勾选微信（`com.tencent.mm`）。
+2. 开启飞行模式。
+3. 进入微信，等待出现 `实况云控已全部写入成功` 的 Toast。
+4. 强制停止微信。
+5. 关闭飞行模式。
+6. 再次启动微信。
+
+写入成功后，请在 LSPosed/Vector 中取消 `LivePhotoCloud` 的微信作用域；建议在步骤 4 之后、步骤 6 之前完成，这样最后的启动不会再次触发写入。如果步骤 6 时它仍在作用域内，会再写入一次并弹出成功 Toast，随后取消作用域并重启微信即可。云控值会保留到下一次微信升级或清除微信数据前。
+
+白名单用户不需要本节流程；KernelSU 模块的 boot classpath 修改本身需要重启才能生效。安装脚本只负责安装 `livephoto-cloud`，不会替你在 LSPosed/Vector 中启用它。
 
 ## 构建
 

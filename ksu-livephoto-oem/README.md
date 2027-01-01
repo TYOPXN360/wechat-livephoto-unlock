@@ -141,13 +141,18 @@ KSU 模块只补系统 boot classpath，无法修改这段代码，所以非白�
 
 安装阶段 `customize.sh` 会按同样的厂商/API 门槛判断（见下方“兼容性与限制”），
 不满足时自动安装随包附带的 `tools/livephoto-cloud.apk`（包名
-`com.ty.livephotocloudunlock`），并在安装日志中打印以下一次性步骤：
+`com.ty.livephotocloudunlock`），并在安装日志中打印以下首次使用步骤：
 
-1. 在 LSPosed/Vector 管理器中启用 LivePhotoCloud。
-2. 作用域只勾选微信（`com.tencent.mm`）。
-3. 启动微信，等待出现 Toast：`实况云控已全部写入成功`。
-4. 回到管理器取消 LivePhotoCloud 的微信作用域。
-5. 强行停止并重新打开微信。云控开关会保留到下次微信升级或清除微信数据前。
+### 开启飞行模式：首次写入
+
+1. 在 LSPosed/Vector 中启用 LivePhotoCloud，作用域只勾选微信（`com.tencent.mm`）。
+2. 开启飞行模式。
+3. 进入微信，等待出现 Toast：`实况云控已全部写入成功`。
+4. 强制停止微信。
+5. 关闭飞行模式。
+6. 再次启动微信。
+
+写入成功后，请在 LSPosed/Vector 中取消 LivePhotoCloud 的微信作用域；建议在步骤 4 之后、步骤 6 之前完成，这样最后的启动不会再次触发写入。云控开关会保留到下次微信升级或清除微信数据前。
 
 这个模块也写入聊天、朋友圈、收藏和视频号的其它实况布尔开关，不会改时长、
 编码等数值配置。它使用 libxposed API 102，不使用 YukiHook，源码与完整开关

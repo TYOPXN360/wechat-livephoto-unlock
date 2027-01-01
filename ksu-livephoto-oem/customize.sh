@@ -88,17 +88,21 @@ lp_install_companion() {
     fi
 
     if [ "$lp_ok" = "true" ]; then
-        ui_print "- LivePhotoCloud 已安装。请执行以下一次性步骤："
+        ui_print "- LivePhotoCloud 已安装。请按以下首次写入流程操作："
     else
-        ui_print "- 请手动安装 LivePhotoCloud 后，再执行以下一次性步骤。"
+        ui_print "- 请手动安装 LivePhotoCloud 后，再按以下首次写入流程操作。"
         ui_print "  APK 路径：$lp_final_apk"
         ui_print "  若已安装过不同签名的 com.ty.livephotocloudunlock，请先卸载旧版。"
     fi
-    ui_print "  1. 打开 LSPosed/Vector 管理器，启用 LivePhotoCloud。"
-    ui_print "  2. 作用域只勾选微信（com.tencent.mm）。"
-    ui_print "  3. 启动微信，等待出现 Toast：实况云控已全部写入成功。"
-    ui_print "  4. 回到管理器取消 LivePhotoCloud 的微信作用域。"
-    ui_print "  5. 强行停止并重新打开微信；云控设置会保留到下次微信升级前。"
+    ui_print "  开启飞行模式：首次写入"
+    ui_print "  1. 在 LSPosed/Vector 中启用 LivePhotoCloud，作用域只勾选微信（com.tencent.mm）。"
+    ui_print "  2. 开启飞行模式。"
+    ui_print "  3. 进入微信，等待出现 Toast：实况云控已全部写入成功。"
+    ui_print "  4. 强制停止微信。"
+    ui_print "  5. 关闭飞行模式。"
+    ui_print "  6. 再次启动微信。"
+    ui_print "  写入成功后，请在 LSPosed/Vector 中取消 LivePhotoCloud 的微信作用域（建议在步骤 4 后、步骤 6 前完成）。"
+    ui_print "  云控设置会保留到下次微信升级前。"
     ui_print "  本 KSU 模块的 boot classpath 修改需要重启设备后生效。"
     return 0
 }
