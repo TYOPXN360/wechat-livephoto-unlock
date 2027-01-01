@@ -39,15 +39,15 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 > 本方案不在微信里长期保留 Xposed/LSPosed 模块。KernelSU boot-classpath 模块只提供 OEM 实况核心；白名单品牌不需要 LSPosed 辅助模块，非白名单品牌也只在写入本地云控时短暂启用 LivePhotoCloud，看到成功提示后应立即取消作用域并重启微信。相对 main 的完整 LSPosed 模块（需要长期启用），本方案缩短了微信内的 hook 暴露时间；但 KernelSU/root、boot classpath 调整与本地实验数据仍有被检测或风控的可能，无法保证零封号风险，请用小号测试并做好环境隐藏。
 
 ## 优势
-
-- 白名单品牌不需要在微信进程中保留 LSPosed 模块；非白名单品牌写入云控后也可以关闭 helper 作用域，不长期保留 Xposed hook。
-- 直接使用 OEM 的原厂实况引擎，不需要自己重写识别与播放核心；不修改微信 APK、`sharedLibraryFiles` 或 MediaProvider。
+- 对微信跨版本兼容性好,无需担心微信更新会失效的问题
+- 微信风控程度较低,白名单品牌不需要在微信进程中持续hook注入；非白名单品牌写入云控后也可以关闭 helper 作用域，不长期保留 Xposed hook。
+- 直接使用 OEM 的原厂实况引擎，不需要自己重写识别与播放核心；bug少。也不修改微信 APK、`sharedLibraryFiles` 或 MediaProvider。
 - 云控值保存在微信自己的本地数据中，helper 关闭后仍然生效，直到下一次微信升级或清除微信数据。
 - KernelSU 模块带有 classpath 加载失败自动禁用兜底，降低启动阶段配置不兼容导致反复卡开机的风险。
 
 ## 劣势
 
-- 必须使用 KernelSU 和 metamodule，Android 12+；late-load 模式与普通 Magisk 不兼容，安装和排错门槛高于 main 的纯 LSPosed 方案。
+- 必须使用 KernelSU (不支持Apatch和Magisk)和 metamodule，Android 12+；late-load 模式与普通 Magisk 不兼容，安装和排错门槛高于 main 的纯 LSPosed 方案。
 - 依赖 Redmi stock 的闭源 OEM `livephoto-lite.jar`；不同 Android 版本、其他 ROM、HEIC 照片或替换过 MediaProvider 的环境需要单独验证。OEM 系统本来就有实现，本方案主要面向类原生/GSI。
 - 非白名单厂商仍需要在 LSPosed/Vector 中启用一次 `livephoto-cloud`；helper 本身也是 libxposed 模块，只是写入完成后可立即关闭。
 - 微信升级、清除数据或切换账号后，本地云控可能失效或变化，需要重新写入；厂商白名单和云控项均以当前已验证的微信版本为参考。
