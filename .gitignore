@@ -16,5 +16,14 @@ local.properties
 *.keystore
 *.apk
 
+# 签名与密钥（绝不提交）
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
+*.x509.pem
+.passwords
+
 # Kotlin
 .kotlin/
