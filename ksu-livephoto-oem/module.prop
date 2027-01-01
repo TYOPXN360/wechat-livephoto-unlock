@@ -3,4 +3,4 @@ name=WeChat LivePhoto OEM
 version=1.1.0
 versionCode=3
 author=TYOPXN360
-description=Put the Redmi LivePhoto core on the system boot classpath for WeChat. KernelSU initrc + metamodule, Android 12+. Installs the companion LivePhotoCloud module on non-whitelisted manufacturers.
+description=将 Redmi OEM 实况核心（LivePhotoCore）放入系统 boot classpath，供微信加载；使用 KernelSU initrc 与 metamodule，适用于 Android 12+。非白名单厂商会自动安装配套 LivePhotoCloud。
