@@ -6,17 +6,25 @@
 
 ## 与 main 分支的区别
 
-| | main 分支 | 本分支 |
-| --- | --- | --- |
-| 实现路线 | 完整 LSPosed 解锁模块，在微信进程内 hook 并补全实况链路 | KernelSU boot classpath 接入 OEM 实况引擎，配套一次性云控写入 |
-| 是否需要 KernelSU | 不需要 | 需要 KernelSU 与 metamodule，Android 12+ |
-| 是否需要 LSPosed | 需要，通常长期启用 | 白名单品牌不需要；非白名单只在写入云控时短暂启用 helper |
-| 微信进程内 hook | 模块启用期间长期存在 | KSU 模块不 hook 微信；helper 写入完成后即可关闭作用域 |
-| 实况核心来源 | 模块自身的 LSPosed 实现/hook | Redmi stock 的 OEM `LivePhotoCore` 与 `livephoto-lite.jar` |
-| 额外功能 | 包含自动播放、缩略图角标、视频兼容等增强 | 以 OEM 引擎能力为准，不包含 main 的附加 hook |
-| 适配方式 | 需要跟进微信内部类做版本适配 | 取决于 OEM 引擎、厂商/API level 白名单与本地云控，微信升级后需复核 |
+| 用户 / 分支 | 实现路线 | 是否需要 KernelSU | 是否需要 LSPosed | 风控等级 |
+| --- | --- | --- | --- | --- |
+| main 分支 | 完整 LSPosed 解锁模块，在微信进程内 hook 并补全实况链路 | 不需要 | 需要，通常长期启用 | 较高（LSPosed 模块长期启用，hook 面较大） |
+| 本分支：白名单用户 | KernelSU boot classpath 接入 OEM 引擎；不安装 helper | 需要（KernelSU + metamodule，Android 12+） | 不需要 | 较低（仅就微信内 hook 暴露而言） |
+| 本分支：非白名单用户 | KernelSU boot classpath + 一次性 LivePhotoCloud 云控写入 | 需要（KernelSU + metamodule，Android 12+） | 只在写入云控时短暂启用 helper，之后关闭作用域并重启微信 | helper 作用域内较高；关闭并重启后较低（仅就微信内 hook 暴露而言） |
 
 main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-livephoto-unlock/blob/main/README.md)。
+
+其它区别：
+
+- **实况核心来源**：main 分支使用模块自身的 LSPosed 实现/hook；本分支使用 Redmi stock 的 OEM `LivePhotoCore` 与 `livephoto-lite.jar`。
+- **额外功能**：main 分支包含自动播放、缩略图角标、Pixel 视频兼容修复等增强；本分支不包含这些附加 hook。
+- **适配方式**：main 分支需跟进微信内部类做版本适配；本分支取决于 OEM 引擎、厂商/API level 白名单与本地云控，微信升级后需复核。
+
+> 注：风控等级只按微信进程内是否加载本方案相关的 LSPosed/Xposed 模块做相对比较，不是封号概率或实测统计。KernelSU/root、boot classpath 调整和本地实验数据仍有被检测或风控的可能，本方案不能保证零风险。
+
+**本方案的微信风控说明文案：**
+
+> 本方案不在微信里长期保留 Xposed/LSPosed 模块。KernelSU boot-classpath 模块只提供 OEM 实况核心；白名单品牌不需要 LSPosed 辅助模块，非白名单品牌也只在写入本地云控时短暂启用 LivePhotoCloud，看到成功提示后应立即取消作用域并重启微信。相对 main 的完整 LSPosed 模块（需要长期启用），本方案缩短了微信内的 hook 暴露时间；但 KernelSU/root、boot classpath 调整与本地实验数据仍有被检测或风控的可能，无法保证零封号风险，请用小号测试并做好环境隐藏。
 
 ## 优势
 
@@ -32,26 +40,6 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 - 非白名单厂商仍需要在 LSPosed/Vector 中启用一次 `livephoto-cloud`；helper 本身也是 libxposed 模块，只是写入完成后可立即关闭。
 - 微信升级、清除数据或切换账号后，本地云控可能失效或变化，需要重新写入；厂商白名单和云控项均以当前验证的微信 8.0.82 为参考。
 - 本分支不包含 main 的自动播放、缩略图角标、Pixel 视频兼容修复等附加增强功能。
-
-## 微信风控风险对比
-
-下表只按“本方案是否向微信进程内加入 Xposed/LSPosed 模块”做相对分级，**不是封号概率，也不是实测统计**。实际风险还取决于微信版本、账号行为、环境隐藏、KernelSU/root 状态等因素。
-
-| 使用状态 | 微信进程内的本方案 LSPosed 模块 | 相对风险等级 |
-| --- | --- | --- |
-| main 分支：完整 LSPosed 解锁模块日常启用 | 有，长期启用，方法 hook 面较大 | 较高 |
-| 本分支：非白名单厂商，LivePhotoCloud 仍在作用域内 | 有，临时启用 | 较高（写完应立即关闭） |
-| 本分支：非白名单厂商，写入完成并关闭作用域、重启微信后 | 无 | 较低（仅就微信内 hook 暴露而言） |
-| 本分支：白名单厂商，仅使用 KernelSU 模块 | 无 | 较低（仅就微信内 hook 暴露而言） |
-
-在“微信进程内长期 hook”这一项上，main 分支的暴露持续存在；本分支完成一次性写入并关闭 helper 后，不再向微信进程加载该 LSPosed 模块。
-
-- 对白名单厂商，本分支不需要在微信中加载任何 LSPosed/Xposed 模块；非白名单厂商只在首次写入云控时需要 `LivePhotoCloud`，写入完成后必须取消作用域并重启微信。
-- **共同风险仍然存在：** KernelSU/root 环境、boot classpath 调整和本地实验数据本身都有被检测或风控的可能；微信对本地实验数据的校验方式、检测策略也可能随版本变化。本分支不能保证零封号风险，也不能用上表的“较低”推导出安全。
-
-**本方案的微信风控说明文案：**
-
-> 本方案不在微信里长期保留 Xposed/LSPosed 模块。KernelSU boot-classpath 模块只提供 OEM 实况核心；白名单品牌不需要 LSPosed 辅助模块，非白名单品牌也只在写入本地云控时短暂启用 LivePhotoCloud，看到成功提示后应立即取消作用域并重启微信。相对 main 的完整 LSPosed 模块（需要长期启用），本方案缩短了微信内的 hook 暴露时间；但 KernelSU/root、boot classpath 调整与本地实验数据仍有被检测或风控的可能，无法保证零封号风险，请用小号测试并做好环境隐藏。
 
 ## 简单原理
 
