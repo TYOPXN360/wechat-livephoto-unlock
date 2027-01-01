@@ -21,10 +21,6 @@ lp_install_companion() {
     lp_apk="${MODPATH:-}/tools/livephoto-cloud.apk"
     lp_final_apk="/data/adb/modules/$lp_module_id/tools/livephoto-cloud.apk"
 
-    if [ -d /data/adb/modules/com.ty.wechatlivephotounlock ]; then
-        ui_print "! 检测到旧模块 ID 目录 com.ty.wechatlivephotounlock；请先卸载旧模块，避免两个 KernelSU 模块同时注入 classpath。"
-    fi
-
     lp_manufacturer="$(getprop ro.product.manufacturer 2>/dev/null)"
     lp_sdk="$(getprop ro.build.version.sdk 2>/dev/null)"
     lp_manufacturer_lc="$(printf "%s" "$lp_manufacturer" | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")"

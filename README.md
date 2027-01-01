@@ -1,10 +1,52 @@
-# LivePhotoUnlock — 微信实况照片解锁（libxposed API 102）
+# WeChat LivePhoto Unlock
 
-面向微信 **8.0.81+** 及非白名单安卓机型（如 Pixel 等）完整解锁微信实况照片（Live Photo）：相册 LIVE 识别、聊天与朋友圈收发、动态播放与保存导出。
+本仓库包含三套可独立选择的方案：
+
+- **完整 LSPosed 解锁模块**（`app/`）：直接 hook 并补全微信实况照片链路，不依赖 KernelSU。
+- **KernelSU boot-classpath 模块**（`ksu-livephoto-oem/`，模块 ID `WeChatLivePhotoUnlock`）：把 Redmi OEM 的 `LivePhotoCore` 与 `livephoto-lite.jar` 放入系统 boot classpath。
+- **一次性云控写入模块**（`livephoto-cloud/`，包名 `com.ty.livephotocloudunlock`）：libxposed API 102 小模块，在微信主进程启动时一次性把实况相关开关写成开启，弹出成功 Toast 后即可关闭作用域。
+
+`ksu-livephoto-oem` 与 `livephoto-cloud` 配合使用；原 `app/` 是另一条独立的完整 LSPosed 方案。**不要把 `livephoto-cloud` 与旧的完整 `app/` hook 模块同时启用。**
+
+## KernelSU + 一次性云控方案
+
+- `ksu-livephoto-oem/` 提供 OEM `com.motion.core.LivePhotoCore` 与 `com.xiaomi.camera.livephotosdk.*` 所需的系统 boot classpath，不修改微信 APK、`sharedLibraryFiles` 或 MediaProvider。
+- `livephoto-cloud/` 只用系统框架的 `Instrumentation.callApplicationOnCreate` 取得微信 Application，然后通过微信自己的 MMKV 写入 17 个 `clicfg` 实况开关和 9 个 Repairer `_Int` 开关，并弹出 Toast。它不使用 YukiHook，也不使用旧 Xposed API 82；目标 API 与最低 API 均为 libxposed API 102。
+- 微信 8.0.82 按 `Build.MANUFACTURER` 与 API level 判断厂商白名单；名单外或 API 低于门槛时需要额外实验项 `clicfg_live_photo_extra_manufacturer`。因此 KernelSU 安装脚本会在非白名单设备上自动安装随包的 `livephoto-cloud` APK，并打印一次性使用步骤。
+
+**使用步骤：**
+
+1. 在 KernelSU Manager 中刷入 `ksu-livephoto-oem` 构建产物并重启设备。
+2. 非白名单设备按安装日志提示，在 LSPosed/Vector 中启用 `LivePhotoCloud`，作用域只勾选微信（`com.tencent.mm`）。
+3. 启动微信，等待出现 `实况云控已全部写入成功` 的 Toast；随后在管理器中取消该模块的微信作用域，并重启微信。云控开关会保留到下一次微信升级前。
+4. 白名单设备不需要 `livephoto-cloud`，安装脚本也不会自动安装它。
+5. 自动安装失败时，APK 位于安装后的模块目录：`/data/adb/modules/WeChatLivePhotoUnlock/tools/livephoto-cloud.apk`。
+
+**构建：**
+
+```sh
+# 小模块（release 签名需要 KS_FILE / KS_PASS / KS_ALIAS；也可用 assembleDebug）
+./gradlew :livephoto-cloud:assembleDebug
+./gradlew :livephoto-cloud:assembleRelease
+
+# KernelSU zip（自动查找 livephoto-cloud 的 release/debug APK，也可以设置 LIVEPHOTO_LSP_APK）
+( cd ksu-livephoto-oem && ANDROID_HOME=/path/to/android-sdk ./build.sh )
+```
+
+详细说明：
+
+- [KernelSU 模块](ksu-livephoto-oem/README.md)
+- [LivePhotoCloud 一次性云控模块](livephoto-cloud/README.md)
+
+**风险提示：** KernelSU/root 本身、以及短时间启用 libxposed 模块仍可能被检测。`livephoto-cloud` 写入完成后应关闭作用域，不要长期保留 hook；请先用小号测试。
 
 ---
 
-## ✨ 更新内容（v2.12.0 – v2.16.1）
+## 原有完整 LSPosed 解锁模块（`app/`）
+
+面向微信 **8.0.81+** 及非白名单安卓机型（如 Pixel 等）完整解锁微信实况照片（Live Photo）：相册 LIVE 识别、聊天与朋友圈收发、动态播放与保存导出。以下保留原有 `app/` 模块的说明。
+
+### ✨ 更新内容（v2.12.0 – v2.16.1）
 
 1. **彻底修复微信 8.0.81 启动卡死 ANR / 闪退**
    - 微信 8.0.81 升级至定制版 MMKV 2.x，旧版在启动阶段主动重调 `MMKV.initialize(ctx)` 会清空微信自定义日志回调并将 `nativeWriteLogFunc` 置空，触发后台线程持锁崩溃并导致全进程 MMKV 死锁。
@@ -34,7 +76,7 @@
 
 ---
 
-## ✅ 已验证功能矩阵
+### ✅ 已验证功能矩阵
 
 测试环境：Google Pixel 9 Pro XL（Android 17 `CP4A.261205.008.B2` + 微信 `8.0.81 v3240`）
 
@@ -52,7 +94,7 @@
 
 ---
 
-## 📦 安装使用
+### 📦 安装使用
 
 1. 安装本仓库 Release 中的 APK（或自行构建）
 2. 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock**
@@ -62,7 +104,7 @@
 
 ---
 
-## 🛠 本地构建
+### 🛠 本地构建
 
 ```bash
 # 环境要求：JDK 21、Android SDK（compileSdk 36 / buildTools 36.0.0）
@@ -76,7 +118,7 @@
 
 ---
 
-## ⚠️ 风险免责声明
+### ⚠️ 风险免责声明
 
 - 本项目仅供个人技术学习与研究，基于 LSPosed 修改微信本地配置与内存行为实现功能解锁。
 - **任何针对微信的 Xposed / LSPosed 注入均存在触发微信风控（账号异常、功能受限甚至封号）的风险，无法保证绝对安全。**
@@ -86,10 +128,12 @@
 
 ---
 
-## 🙏 致谢
+### 🙏 致谢
 
 - 感谢所有为本项目提交改进的贡献者。
 
 ## 许可证
 
-本项目采用 [GNU General Public License v3.0 or later](LICENSE) 许可证（SPDX: GPL-3.0-or-later）。
+- `app/` 与 `livephoto-cloud/`：GPL-3.0-or-later，见根目录 [LICENSE](LICENSE)。
+- `ksu-livephoto-oem/`：Apache-2.0，见 [ksu-livephoto-oem/LICENSE](ksu-livephoto-oem/LICENSE)。其中的小米 OEM 引擎为闭源第三方，见 [THIRD_PARTY_NOTICES.md](ksu-livephoto-oem/THIRD_PARTY_NOTICES.md)。
+- KernelSU zip 中附带的 LivePhotoCloud APK 仍按 GPL-3.0-or-later 分发。

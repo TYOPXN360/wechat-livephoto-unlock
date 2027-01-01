@@ -108,10 +108,6 @@ LIVEPHOTO_LSP_APK=/path/to/livephoto-cloud.apk ANDROID_HOME=/path/to/sdk ./build
 2. 通过 KernelSU Manager 安装 zip 并重启。手动拷贝模块目录时，需确保 initrc 已
    重新生成（例如执行 `ksud initrc refresh`），否则下一次启动会被自动禁用。
 
-> 注意：本分支的 KernelSU 模块 ID 已从旧的 `com.ty.wechatlivephotounlock`
-> 改为 `WeChatLivePhotoUnlock`。如果手机上还安装着旧 ID 的模块，请先在
-> KernelSU Manager 中卸载旧模块再刷入新 zip，避免两个模块同时修改 classpath。
-
 安装时 `customize.sh` 会打印厂商检测结果。若不满足微信 8.0.82 的厂商/API
 门槛，它会自动执行 `pm install -r` 安装随包的
 `tools/livephoto-cloud.apk`（包名 `com.ty.livephotocloudunlock`），并打印
