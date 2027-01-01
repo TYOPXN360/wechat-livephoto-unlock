@@ -72,6 +72,8 @@
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 ```
 
+依赖真实微信 APK 的测试夹具通过环境变量指定：`DexProbeTest` 读取 `WX_APK_ROOT`（需包含 `source/` 与 `work/` 子目录；未设置或缺少文件时相关用例自动跳过），`Probe8081Test` 的单 APK 测试读取 `WX_APK`。仓库不包含这些 APK。
+
 产物位于：`app/build/outputs/apk/release/app-release.apk`
 
 ---
