@@ -40,21 +40,21 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           [ "${GITHUB_REF_TYPE}" = "tag" ] || TAG="dev-${GITHUB_SHA::7}"
-          cp app/build/outputs/apk/release/app-release.apk "LivePhotoUnlock-Next-${TAG}.apk"
-          sha256sum "LivePhotoUnlock-Next-${TAG}.apk" | tee "LivePhotoUnlock-Next-${TAG}.apk.sha256"
-          echo "name=LivePhotoUnlock-Next-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "LivePhotoUnlock-${TAG}.apk"
+          sha256sum "LivePhotoUnlock-${TAG}.apk" | tee "LivePhotoUnlock-${TAG}.apk.sha256"
+          echo "name=LivePhotoUnlock-${TAG}.apk" >> "$GITHUB_OUTPUT"
           VER="${TAG#v}"
           awk -v v="## ${TAG} " 'index($0,v)==1{f=1;next} /^## v/{f=0} f' CHANGELOG.md > notes.md || true
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: LivePhotoUnlock-Next-*.apk
+          path: LivePhotoUnlock-*.apk
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            LivePhotoUnlock-Next-*.apk
-            LivePhotoUnlock-Next-*.apk.sha256
+            LivePhotoUnlock-*.apk
+            LivePhotoUnlock-*.apk.sha256
           body_path: notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
