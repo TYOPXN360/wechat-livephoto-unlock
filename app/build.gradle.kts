@@ -9,7 +9,7 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "io.github.livephotounlock.next"
+        applicationId = "me.livephoto.assist"
         minSdk = 26
         targetSdk = 36
         versionCode = 56

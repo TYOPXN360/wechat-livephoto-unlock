@@ -1,13 +1,13 @@
-# LivePhotoUnlock Next — 微信实况照片解锁（libxposed API 102）
+# LivePhotoUnlock — 微信实况照片解锁（libxposed API 102）
 
-基于开源项目 [`TYOPXN360/wechat-livephoto-unlock`](https://github.com/TYOPXN360/wechat-livephoto-unlock) 二次开发维护，面向微信 **8.0.81+** 及非白名单安卓机型（如 Pixel 等）完整解锁微信实况照片（Live Photo）：相册 LIVE 识别、聊天与朋友圈收发、动态播放与保存导出。
+面向微信 **8.0.81+** 及非白名单安卓机型（如 Pixel 等）完整解锁微信实况照片（Live Photo）：相册 LIVE 识别、聊天与朋友圈收发、动态播放与保存导出。
 
 ---
 
-## ✨ 相比原版（v2.11.1）的修复与优化
+## ✨ 更新内容（v2.12.0 – v2.16.1）
 
 1. **彻底修复微信 8.0.81 启动卡死 ANR / 闪退**
-   - 微信 8.0.81 升级至定制版 MMKV 2.x，原版在启动阶段主动重调 `MMKV.initialize(ctx)` 会清空微信自定义日志回调并将 `nativeWriteLogFunc` 置空，触发后台线程持锁崩溃并导致全进程 MMKV 死锁。
+   - 微信 8.0.81 升级至定制版 MMKV 2.x，旧版在启动阶段主动重调 `MMKV.initialize(ctx)` 会清空微信自定义日志回调并将 `nativeWriteLogFunc` 置空，触发后台线程持锁崩溃并导致全进程 MMKV 死锁。
    - 本版移除主动重调 `MMKV.initialize`，改为等待微信自身初始化就绪后以多进程模式安全打开；同时移除对 `MMKV.mmkvWithID` 全部重载的高频热路径 Hook。
 2. **大幅解决打开相册加载慢（告别转圈）**
    - **内存 LRU 缓存**：按 `路径 + 文件大小 + 修改时间` 缓存检测结果（**不往微信数据目录写任何额外文件**），二次打开/滑动零磁盘 I/O。
@@ -16,7 +16,7 @@
    - **普通 JPEG 尾标秒排**：无实况 XMP 且文件尾为 JPEG EOI（`FF D9`）的普通照片直接返回 false，不再对每张普通图读取 12MB 尾部。
    - **修复 HEIC 误判 & 并发扫描**：排除文件头偏移 0 的普通 HEIC `ftyp`；大批量相册检测自动并发；视频提取/缩略图/导出全链路 64KB 流式拷贝，支持 100MB+ 超大实况图不 OOM。
 3. **修复 8.0.81 聊天查看门控失效与误 Hook**
-   - 8.0.81 消息类由 `e9` 变为 `i9`，原版探测失败后回退误 Hook 了动画类 `lo5.f.a()V`（`AnimOutAction`）。
+   - 8.0.81 消息类由 `e9` 变为 `i9`，旧版探测失败后回退误 Hook 了动画类 `lo5.f.a()V`（`AnimOutAction`）。
    - 新版泛化 `com.tencent.mm.storage.*` 并严格按 `(a()Z + b(storage.*)Z)` 双签名校验，精准命中 `aw5.i`；启动优先走反射结构校验快路径，冷启动探测耗时从 ~2 秒降至毫秒级，版本漂移时兜底单趟 `DexProbe.probeAll`。
 4. **修复朋友圈实况发表失败（“未能发表，轻触以再次尝试”）**
    - 适配 8.0.81 朋友圈草稿目录无 `.jpg` 后缀的封面文件（`pre_temp_sns_live_photo<md5>`），按 JPEG 魔数识别并自动缩放生成合规体积缩略图（≤ 960px），增加 `MediaMetadataRetriever` 视频抽帧兜底，确保 CDN `field_thumbpath` 必然有效。
@@ -54,9 +54,9 @@
 
 ## 📦 安装使用
 
-1. **推荐（支持 LSPosed 自动更新）**：在 **LSPosed 管理器 → 仓库** 搜索 **LivePhotoUnlock Next**（包名 `io.github.livephotounlock.next`），或前往 [Xposed Module Repository](https://modules.lsposed.org/module/io.github.livephotounlock.next) / [官方发布仓库](https://github.com/Xposed-Modules-Repo/io.github.livephotounlock.next/releases) 下载安装
-2. **如已安装原版模块或旧包名 `me.livephoto.assist`，请先卸载**，再安装新包名版本，之后即可在 LSPosed 内直接覆盖更新
-3. 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock** → 作用域**仅勾选微信（`com.tencent.mm`）**
+1. 安装本仓库 Release 中的 APK（或自行构建）
+2. 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock**
+3. 作用域**仅勾选微信（`com.tencent.mm`）**
 4. 强行停止微信并重新打开即可生效
 5. 微信后续升级大版本前，建议先在 LSPosed 中临时关闭本模块
 
@@ -88,7 +88,7 @@
 
 ## 🙏 致谢
 
-- 上游原项目：[TYOPXN360/wechat-livephoto-unlock](https://github.com/TYOPXN360/wechat-livephoto-unlock)
+- 感谢所有为本项目提交改进的贡献者。
 
 ## 许可证
 
