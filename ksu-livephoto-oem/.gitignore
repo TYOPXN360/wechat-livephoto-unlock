@@ -1,0 +1,8 @@
+/build/
+/dist/
+/disable
+/.livephoto-boot-pending
+/load-failure.log
+/.classpath.livephoto-oem.tmp
+/.classpath.livephoto-oem.bak
+/.module.prop.livephoto-oem.tmp

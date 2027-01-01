@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# KernelSU appends module rc files after its own post-fs-data action. That
+# action runs ksud post-fs-data, which performs the metamodule mount and the
+# module's post-mount.sh activation/validation. It blocks until they finish, so
+# the classpath file is ready here and any jar under /system/framework is
+# visible to the upcoming zygote process.
+on post-fs-data
+    load_exports /data/system/environ/classpath
