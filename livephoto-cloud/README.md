@@ -11,7 +11,7 @@
 
 ## 什么时候需要它
 
-微信 8.0.82 的 `Loq/b.<clinit>` 会按 `Build.MANUFACTURER` 和 API 级别判断厂商是否在白名单内。名单外（或 API 低于门槛）时，它还会读取 `clicfg_live_photo_extra_manufacturer`，默认 false。这个门控是微信代码里的判断，KSU 模块只补系统 boot classpath 不能绕过它。
+当前已验证微信版本的 `Loq/b.<clinit>` 会按 `Build.MANUFACTURER` 和 API 级别判断厂商是否在白名单内。名单外（或 API 低于门槛）时，它还会读取 `clicfg_live_photo_extra_manufacturer`，默认 false。这个门控是微信代码里的判断，KSU 模块只补系统 boot classpath 不能绕过它。
 
 KSU 模块的安装脚本会在非白名单设备上自动安装本模块，并在安装日志中打印一次性使用步骤。白名单设备不需要本模块。系统里仍必须有 KSU boot-classpath 模块提供真正的 OEM `LivePhotoCore`。
 
@@ -47,7 +47,7 @@ KSU 模块的安装脚本会在非白名单设备上自动安装本模块，并�
 
 ## 写入的项
 
-写入的是微信 8.0.82 中已确认存在的布尔门控。数值、时长、编码、remux 配置和错误上报类配置不写。
+写入的是当前已验证微信版本中已确认存在的布尔门控。数值、时长、编码、remux 配置和错误上报类配置不写。
 
 ### Expt（clicfg）
 
@@ -106,7 +106,7 @@ RepairerConfig_TextStatus_Gallery_LivePhoto_Enable_Int
 
 ## KSU 模块自动安装
 
-`ksu-livephoto-oem/customize.sh` 在安装时按微信 8.0.82 的规则检查 `ro.product.manufacturer` 与 `ro.build.version.sdk`。在白名单以外（或 API 低于门槛）时，安装脚本会执行：
+`ksu-livephoto-oem/customize.sh` 在安装时按微信的规则检查 `ro.product.manufacturer` 与 `ro.build.version.sdk`。在白名单以外（或 API 低于门槛）时，安装脚本会执行：
 
 ```text
 pm install -r /data/adb/modules/WeChatLivePhotoUnlock/tools/livephoto-cloud.apk

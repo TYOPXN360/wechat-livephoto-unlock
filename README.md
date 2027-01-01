@@ -20,16 +20,16 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 - **额外功能**：main 分支包含自动播放、缩略图角标、Pixel 视频兼容修复等增强；本分支不包含这些附加 hook。
 - **适配方式**：main 分支需跟进微信内部类做版本适配；本分支取决于 OEM 引擎、厂商/API level 白名单与本地云控，微信升级后需复核。
 
-### 微信 8.0.82 的厂商白名单
+### 微信的厂商白名单
 
-微信 8.0.82 检查 `Build.MANUFACTURER` 与 API level；白名单厂商和门槛如下：
+微信会检查 `Build.MANUFACTURER` 与 API level；白名单厂商和门槛如下：
 
 - Xiaomi、vivo、HONOR：API 34+
 - OPPO、realme、OnePlus、meizu（魅族）、nubia（努比亚）：API 35+
 - samsung：API 36+
 - motorola：API 37+
 
-其他厂商（如 Google Pixel）或 API 低于门槛的设备按“非白名单用户”处理，需要额外实验项 `clicfg_live_photo_extra_manufacturer`；`ksu-livephoto-oem` 的安装脚本也按这张表判断是否自动安装 `livephoto-cloud`。这里比较的是厂商字符串，不是品牌名或具体机型：如果 Redmi 设备的 `Build.MANUFACTURER` 报告为 `Xiaomi`，就会命中。名单来自微信 8.0.82 的 `Loq/b`，后续微信版本可能变化。
+其他厂商（如 Google Pixel）或 API 低于门槛的设备按“非白名单用户”处理，需要额外实验项 `clicfg_live_photo_extra_manufacturer`；`ksu-livephoto-oem` 的安装脚本也按这张表判断是否自动安装 `livephoto-cloud`。这里比较的是厂商字符串，不是品牌名或具体机型：如果 Redmi 设备的 `Build.MANUFACTURER` 报告为 `Xiaomi`，就会命中。名单来自当前已验证微信版本的 `Loq/b`，后续微信版本可能变化。
 
 
 > 注：风控等级只按微信进程内是否加载本方案相关的 LSPosed/Xposed 模块做相对比较，不是封号概率或实测统计。KernelSU/root、boot classpath 调整和本地实验数据仍有被检测或风控的可能，本方案不能保证零风险。
@@ -50,13 +50,13 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 - 必须使用 KernelSU 和 metamodule，Android 12+；late-load 模式与普通 Magisk 不兼容，安装和排错门槛高于 main 的纯 LSPosed 方案。
 - 依赖 Redmi stock 的闭源 OEM `livephoto-lite.jar`；不同 Android 版本、其他 ROM、HEIC 照片或替换过 MediaProvider 的环境需要单独验证。OEM 系统本来就有实现，本方案主要面向类原生/GSI。
 - 非白名单厂商仍需要在 LSPosed/Vector 中启用一次 `livephoto-cloud`；helper 本身也是 libxposed 模块，只是写入完成后可立即关闭。
-- 微信升级、清除数据或切换账号后，本地云控可能失效或变化，需要重新写入；厂商白名单和云控项均以当前验证的微信 8.0.82 为参考。
+- 微信升级、清除数据或切换账号后，本地云控可能失效或变化，需要重新写入；厂商白名单和云控项均以当前已验证的微信版本为参考。
 - 本分支不包含 main 的自动播放、缩略图角标、Pixel 视频兼容修复等附加增强功能。
 
 ## 简单原理
 
 1. 微信 APK 自带的 `com.motion.core.LivePhotoCore` 是桩类；OEM ROM 会在系统 boot classpath 中提供同名实现，父加载器会优先命中。这个分支通过 KernelSU 在启动早期把 Redmi 的 OEM 实现放到系统 boot classpath，因此微信会加载系统实现，而不是 APK 里的桩类。
-2. 微信 8.0.82 还会按 `Build.MANUFACTURER` 与 API level 判断厂商白名单，并结合本地云控开关决定是否初始化核心。名单外设备需要额外实验项 `clicfg_live_photo_extra_manufacturer` 等开关；`livephoto-cloud` 在微信启动时一次性写入这些本地实验/Repairer 开关，写入后即可关闭其作用域。
+2. 微信还会按 `Build.MANUFACTURER` 与 API level 判断厂商白名单，并结合本地云控开关决定是否初始化核心。名单外设备需要额外实验项 `clicfg_live_photo_extra_manufacturer` 等开关；`livephoto-cloud` 在微信启动时一次性写入这些本地实验/Repairer 开关，写入后即可关闭其作用域。
 3. 因此本分支不靠长期 method hook 来补全实况功能，而是“KernelSU 提供 OEM 引擎，微信自身代码负责运行，helper 只负责补齐本地云控门控”。
 
 详细原理（jar 挂载、BOOTCLASSPATH 顺序、initrc、启动兜底等）见 [KernelSU 模块 README](ksu-livephoto-oem/README.md)；详细机制（触发点、MMKV 结构、写入的完整开关列表等）见 [LivePhotoCloud README](livephoto-cloud/README.md)。
@@ -64,7 +64,7 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 ## 安装与使用
 
 1. 在 KernelSU Manager 中刷入 `ksu-livephoto-oem` 构建产物并重启设备。
-2. 安装脚本按微信 8.0.82 的厂商/API 白名单判断。名单外或 API 低于门槛时，会自动安装随包的 `livephoto-cloud` APK，并在安装日志中打印首次使用步骤。白名单设备不需要、也不会自动安装它；具体门槛见 KernelSU README。
+2. 安装脚本按微信的厂商/API 白名单判断。名单外或 API 低于门槛时，会自动安装随包的 `livephoto-cloud` APK，并在安装日志中打印首次使用步骤。白名单设备不需要、也不会自动安装它；具体门槛见 KernelSU README。
 3. 如果自动安装失败，APK 位于 `/data/adb/modules/WeChatLivePhotoUnlock/tools/livephoto-cloud.apk`，可以在安装日志确认后手动安装。
 
 ### 开启飞行模式：非白名单用户首次写入

@@ -32,7 +32,7 @@ redistribute Android framework class files.
 - License: GPL-3.0-or-later; see the repository root `LICENSE` and the copy
   at `tools/LivePhotoCloud-LICENSE.txt`.
 - Purpose: `customize.sh` installs this optional app only on devices outside
-  the WeChat 8.0.82 manufacturer/API whitelist so that it can write the extra
+  the WeChat manufacturer/API whitelist so that it can write the extra
   local experiment switch. It is a separate work from the Apache-2.0
   KernelSU module and from the proprietary Xiaomi engine, and it can be
   uninstalled independently.

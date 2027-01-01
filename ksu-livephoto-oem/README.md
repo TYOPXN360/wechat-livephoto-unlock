@@ -3,7 +3,7 @@
 将 Redmi/Xiaomi 的 Live Photo 引擎放到系统 boot classpath 上，让微信直接加载
 OEM 实现，而不是 APK 里的桩类。
 
-对于不在微信 8.0.82 厂商白名单内的设备，安装脚本会在刷入模块时自动安装
+对于不在微信厂商白名单内的设备，安装脚本会在刷入模块时自动安装
 配套的 LivePhotoCloud libxposed 模块（源码位于 `../livephoto-cloud/`，包名
 `com.ty.livephotocloudunlock`）。这个配套模块只负责一次性写入云控实验项；
 写入后关闭它的作用域并重启微信即可。本模块自身仍不向微信进程注入 hook。
@@ -108,7 +108,7 @@ LIVEPHOTO_LSP_APK=/path/to/livephoto-cloud.apk ANDROID_HOME=/path/to/sdk ./build
 2. 通过 KernelSU Manager 安装 zip 并重启。手动拷贝模块目录时，需确保 initrc 已
    重新生成（例如执行 `ksud initrc refresh`），否则下一次启动会被自动禁用。
 
-安装时 `customize.sh` 会打印厂商检测结果。若不满足微信 8.0.82 的厂商/API
+安装时 `customize.sh` 会打印厂商检测结果。若不满足微信的厂商/API
 门槛，它会自动执行 `pm install -r` 安装随包的
 `tools/livephoto-cloud.apk`（包名 `com.ty.livephotocloudunlock`），并打印
 一次性使用步骤。自动安装失败时，日志会给出 APK 路径供手动安装。
@@ -134,7 +134,7 @@ su -c 'p=$(pidof com.tencent.mm); tr "\0" "\n" < /proc/$p/environ | grep ^BOOTCL
 
 ## 非白名单厂商的配套 LSPosed 模块
 
-微信 8.0.82 的 `Loq/b` 在初始化核心前会检查 `Build.MANUFACTURER` 和 API
+当前已验证微信版本的 `Loq/b` 在初始化核心前会检查 `Build.MANUFACTURER` 和 API
 级别；不满足时再读取 `clicfg_live_photo_extra_manufacturer`（默认 false）。
 KSU 模块只补系统 boot classpath，无法修改这段代码，所以非白名单厂商还需要
 把这个额外实验项写为 true。
@@ -166,7 +166,7 @@ KSU 模块只补系统 boot classpath，无法修改这段代码，所以非白�
 
 ## 兼容性与限制
 
-- 微信 8.0.82 的 `Loq/b` 在初始化核心前会检查 `clicfg_live_photo_switch`
+- 当前已验证微信版本的 `Loq/b` 在初始化核心前会检查 `clicfg_live_photo_switch`
   （读取时本地默认值为 true，服务端可下发 0 关闭），并按 `Build.MANUFACTURER` /
   API level 过滤厂商。当前已知的放行条件包括 Xiaomi (API 34+)、
   OPPO/realme/OnePlus/魅族/努比亚 (API 35+)、vivo/HONOR (API 34+)、

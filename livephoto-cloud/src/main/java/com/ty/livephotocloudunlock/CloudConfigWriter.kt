@@ -24,7 +24,7 @@ internal object CloudConfigWriter {
     private const val KEY_UIN = "default_uin"
     private const val VALUE_ONE_BASE64 = "MQ=="
 
-    // Boolean gates present in WeChat 8.0.82. Numeric settings
+    // Boolean gates present in WeChat. Numeric settings
     // (durations, codec/remux configuration, error-reporting flags) are
     // intentionally not touched.
     private val EXPT_KEYS = arrayOf(

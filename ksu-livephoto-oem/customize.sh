@@ -3,7 +3,7 @@
 #
 # Install-time helper for WeChat LivePhoto OEM.
 # This file is sourced by the KernelSU module installer.
-# It detects the manufacturer whitelist used by WeChat 8.0.82 and installs
+# It detects the manufacturer whitelist used by WeChat and installs
 # the companion libxposed module for manufacturers outside the whitelist.
 
 if ! command -v ui_print >/dev/null 2>&1; then
@@ -25,7 +25,7 @@ lp_install_companion() {
     lp_sdk="$(getprop ro.build.version.sdk 2>/dev/null)"
     lp_manufacturer_lc="$(printf "%s" "$lp_manufacturer" | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")"
 
-    # WeChat 8.0.82 Loq/b.<clinit> compares Build.MANUFACTURER (ignore case)
+    # WeChat Loq/b.<clinit> compares Build.MANUFACTURER (ignore case)
     # and Build.VERSION.SDK_INT.
     lp_need_api=""
     case "$lp_manufacturer_lc" in
@@ -48,14 +48,14 @@ lp_install_companion() {
     ui_print "- LivePhoto OEM: manufacturer=${lp_manufacturer:-unknown}, SDK=${lp_sdk:-unknown}"
 
     if [ "$lp_supported" = "true" ]; then
-        ui_print "- 微信 8.0.82 厂商白名单匹配（manufacturer=${lp_manufacturer_lc}，API ${lp_need_api}+）；不安装配套 LSPosed 模块。"
+        ui_print "- 微信厂商白名单匹配（manufacturer=${lp_manufacturer_lc}，API ${lp_need_api}+）；不安装配套 LSPosed 模块。"
         return 0
     fi
 
     if [ -n "$lp_need_api" ]; then
         ui_print "- manufacturer=${lp_manufacturer_lc} 在白名单内，但 API ${lp_sdk:-unknown} 低于门槛 ${lp_need_api}；需要配套 LSPosed 模块写入额外实验项。"
     else
-        ui_print "- manufacturer=${lp_manufacturer_lc:-unknown} 不在微信 8.0.82 厂商白名单内；需要配套 LSPosed 模块写入额外实验项。"
+        ui_print "- manufacturer=${lp_manufacturer_lc:-unknown} 不在微信厂商白名单内；需要配套 LSPosed 模块写入额外实验项。"
     fi
 
     lp_ok="false"

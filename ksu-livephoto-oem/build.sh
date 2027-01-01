@@ -40,7 +40,7 @@ VERSION="$(sed -n 's/^version=//p' "$SCRIPT_DIR/module.prop" | head -n 1)"
 [ -n "$VERSION" ] || die "could not read version from module.prop"
 
 # Companion libxposed module. It is installed by customize.sh on devices
-# outside the WeChat 8.0.82 manufacturer whitelist.
+# outside the WeChat manufacturer whitelist.
 LSP_APK="${LIVEPHOTO_LSP_APK:-}"
 if [ -z "$LSP_APK" ]; then
     for candidate in \
