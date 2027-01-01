@@ -3,6 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$SCRIPT_DIR/build"
 DIST_DIR="$SCRIPT_DIR/dist"
 OEM_JAR="${LIVEPHOTO_LITE_JAR:-$SCRIPT_DIR/vendor/livephoto-lite.jar}"
@@ -37,6 +38,25 @@ fi
 
 VERSION="$(sed -n 's/^version=//p' "$SCRIPT_DIR/module.prop" | head -n 1)"
 [ -n "$VERSION" ] || die "could not read version from module.prop"
+
+# Companion libxposed module. It is installed by customize.sh on devices
+# outside the WeChat 8.0.82 manufacturer whitelist.
+LSP_APK="${LIVEPHOTO_LSP_APK:-}"
+if [ -z "$LSP_APK" ]; then
+    for candidate in \
+        "$REPO_ROOT"/livephoto-cloud/build/outputs/apk/release/*.apk \
+        "$REPO_ROOT"/livephoto-cloud/build/outputs/apk/debug/*.apk; do
+        if [ -f "$candidate" ]; then
+            LSP_APK="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$LSP_APK" ] || [ ! -f "$LSP_APK" ]; then
+    die "missing companion LSP APK; run $REPO_ROOT/gradlew :livephoto-cloud:assembleDebug or set LIVEPHOTO_LSP_APK=/path/to/apk"
+fi
+unzip -tqq "$LSP_APK" >/dev/null 2>&1 || die "invalid companion APK: $LSP_APK"
+unzip -p "$LSP_APK" META-INF/xposed/java_init.list 2>/dev/null | grep -qx "com.ty.livephotocloudunlock.LivePhotoCloudHook" || die "companion APK has unexpected libxposed metadata: $LSP_APK"
 
 rm -rf -- "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/classes-wrapper" "$BUILD_DIR/classes-stubs" \
@@ -88,6 +108,13 @@ cp -R "$SCRIPT_DIR/initrc" "$MODULE_DIR/initrc"
 cp "$SCRIPT_DIR/LICENSE" "$MODULE_DIR/LICENSE"
 cp "$SCRIPT_DIR/THIRD_PARTY_NOTICES.md" "$MODULE_DIR/THIRD_PARTY_NOTICES.md"
 cp "$SCRIPT_DIR/README.md" "$MODULE_DIR/README.md"
+cp "$SCRIPT_DIR/customize.sh" "$MODULE_DIR/customize.sh"
+chmod 0755 "$MODULE_DIR/customize.sh"
+mkdir -p "$MODULE_DIR/tools"
+cp "$LSP_APK" "$MODULE_DIR/tools/livephoto-cloud.apk"
+chmod 0644 "$MODULE_DIR/tools/livephoto-cloud.apk"
+cp "$REPO_ROOT/LICENSE" "$MODULE_DIR/tools/LivePhotoCloud-LICENSE.txt"
+cp "$REPO_ROOT/livephoto-cloud/README.md" "$MODULE_DIR/tools/LivePhotoCloud-README.md"
 cp "$WRAPPER_JAR" "$MODULE_DIR/system/framework/livephoto-oem.jar"
 cp "$ENGINE_JAR" "$MODULE_DIR/system/framework/livephoto-lite.jar"
 
@@ -96,13 +123,14 @@ OUT="$DIST_DIR/wechat-livephoto-oem-$VERSION.zip"
 rm -f -- "$OUT"
 ( cd "$MODULE_DIR" && zip -q -r -X "$OUT" module.prop \
     post-fs-data.sh post-mount.sh boot-completed.sh livephoto-oem-common.sh \
-    initrc system LICENSE THIRD_PARTY_NOTICES.md README.md )
+    initrc system LICENSE THIRD_PARTY_NOTICES.md README.md customize.sh tools )
 unzip -tqq "$OUT"
 
 echo
 echo "Module:  $OUT"
 echo "Wrapper: $WRAPPER_JAR"
 echo "Engine:  $ENGINE_JAR"
+echo "Companion: $LSP_APK"
 echo
 unzip -l "$OUT"
 if command -v sha256sum >/dev/null 2>&1; then

@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "LivePhotoUnlock"
 include(":app")
+include(":livephoto-cloud")

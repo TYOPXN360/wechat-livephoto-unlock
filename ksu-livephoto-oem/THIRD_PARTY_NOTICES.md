@@ -24,3 +24,15 @@ implementation on the boot classpath. It is licensed under Apache-2.0; see
 The wrapper is compiled against `android.jar` from the Android SDK. The
 resulting jar contains only this module's own dex classes and does not
 redistribute Android framework class files.
+
+## Companion LivePhotoCloud libxposed module
+
+- File in the installed module: `tools/livephoto-cloud.apk`
+- Source: `../livephoto-cloud/` in this repository
+- License: GPL-3.0-or-later; see the repository root `LICENSE` and the copy
+  at `tools/LivePhotoCloud-LICENSE.txt`.
+- Purpose: `customize.sh` installs this optional app only on devices outside
+  the WeChat 8.0.82 manufacturer/API whitelist so that it can write the extra
+  local experiment switch. It is a separate work from the Apache-2.0
+  KernelSU module and from the proprietary Xiaomi engine, and it can be
+  uninstalled independently.

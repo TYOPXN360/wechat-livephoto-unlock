@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LivePhotoCloud</string>
+    <string name="module_description">微信实况照片云控：一次性写入所有实况相关本地实验开关（libxposed API 102）</string>
+</resources>
