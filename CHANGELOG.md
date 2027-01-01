@@ -13,9 +13,8 @@
 
 ## v2.16.0 (2026-12-31)
 
-**上架 LSPosed 官方仓库 + 聊天实况播放零闪烁 + 历史图片宫格实况角标 + 流畅度优化。**
+**聊天实况播放零闪烁 + 历史图片宫格实况角标 + 流畅度优化。**
 
-- **包名规范化**：`applicationId` 改为 `io.github.livephotounlock.next`，正式接入 Xposed Module Repository，支持 LSPosed 管理器在线接收更新。
 - **修复聊天点开实况图闪烁**：`PixelVideoHelper` 排除实况图播放器（`nc1` / `com.tencent.mm.player` / `cs3`），保留其 `TextureView` 无缝过渡，避免 `SurfaceView` 挖洞黑闪；普通视频与 HDR 视频继续走 `SurfaceView`（不发白）。
 - **新增聊天「图片与视频」历史宫格实况角标**：适配 `MsgHistoryGalleryUI`（`o61.mb` + `yq5.f2` + `pq5.j0`），宫格缩略图叠加「实况」胶囊角标，复用自动隐藏不残留。
 - **流畅度优化**：聊天窗口与历史宫格共享 1024 条 `msgId` 内存 LRU 缓存避免反复正则解析 XML；自动播放增加 220ms 过渡延迟并在滑走（`l()`）/ 回收（`recycle()`）时自动取消未触发任务。
