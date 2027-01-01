@@ -185,7 +185,6 @@ KSU 模块只补系统 boot classpath，无法修改这段代码，所以非白�
   启用一次配套的 LivePhotoCloud LSPosed 模块来写入实验项，写入后必须取消
   其作用域并重启微信。框架注入和 root 本身仍可能有检测风险。
 
-说明：本模块为分支专属的 OEM 适配，许可证见 `LICENSE` 与
-`THIRD_PARTY_NOTICES.md`。根目录其他模块仍保持原许可证。
+说明：本模块的许可证见 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 配套 `livephoto-cloud` 使用 GPL-3.0-or-later，源码与许可证见该目录 README
 与仓库根 `LICENSE`。

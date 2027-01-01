@@ -21,6 +21,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LivePhotoUnlock"
-include(":app")
+rootProject.name = "WeChatLivePhotoUnlock"
 include(":livephoto-cloud")

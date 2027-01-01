@@ -1,10 +1,9 @@
 # WeChat LivePhoto Unlock — KernelSU BootClasspath 方案
 
-本分支在原有仓库上增加了与 KernelSU 配合的实况照片路线：
+本分支实现了一套与 KernelSU 配合的实况照片方案：
 
 - **`ksu-livephoto-oem/`**：KernelSU 模块，模块 ID 为 `WeChatLivePhotoUnlock`。把 Redmi/Xiaomi OEM 的 `LivePhotoCore` 和 `livephoto-lite.jar` 放入系统 boot classpath，不修改微信 APK、`sharedLibraryFiles` 或 MediaProvider。
 - **`livephoto-cloud/`**：libxposed API 102 小模块，包名 `com.ty.livephotocloudunlock`。在微信主进程启动时写入 17 个实况 `clicfg` 开关和 9 个 Repairer `_Int` 开关，并弹出成功 Toast；随后可以关闭作用域。
-- 仓库中原有的 `app/` 完整 LSPosed 解锁模块仍保留，但它属于另一条独立路线。不要把 `livephoto-cloud` 与该模块同时启用。
 
 详细说明和完整开关列表见：
 
@@ -48,4 +47,3 @@
 - `ksu-livephoto-oem/`：Apache-2.0，见 [ksu-livephoto-oem/LICENSE](ksu-livephoto-oem/LICENSE)。
 - `livephoto-cloud/`：GPL-3.0-or-later，见仓库根 [LICENSE](LICENSE)。
 - 小米 OEM 引擎及其他第三方组件：见 [ksu-livephoto-oem/THIRD_PARTY_NOTICES.md](ksu-livephoto-oem/THIRD_PARTY_NOTICES.md)；它们不适用上述许可证。
-- 仓库中原有的 `app/` 等其他内容沿用仓库根许可证。
