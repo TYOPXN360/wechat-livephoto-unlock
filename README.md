@@ -20,6 +20,18 @@ main 分支的说明见 [main README](https://github.com/TYOPXN360/wechat-liveph
 - **额外功能**：main 分支包含自动播放、缩略图角标、Pixel 视频兼容修复等增强；本分支不包含这些附加 hook。
 - **适配方式**：main 分支需跟进微信内部类做版本适配；本分支取决于 OEM 引擎、厂商/API level 白名单与本地云控，微信升级后需复核。
 
+### 微信 8.0.82 的厂商白名单
+
+微信 8.0.82 检查 `Build.MANUFACTURER` 与 API level；白名单厂商和门槛如下：
+
+- Xiaomi、vivo、HONOR：API 34+
+- OPPO、realme、OnePlus、meizu（魅族）、nubia（努比亚）：API 35+
+- samsung：API 36+
+- motorola：API 37+
+
+其他厂商（如 Google Pixel）或 API 低于门槛的设备按“非白名单用户”处理，需要额外实验项 `clicfg_live_photo_extra_manufacturer`；`ksu-livephoto-oem` 的安装脚本也按这张表判断是否自动安装 `livephoto-cloud`。这里比较的是厂商字符串，不是品牌名或具体机型：如果 Redmi 设备的 `Build.MANUFACTURER` 报告为 `Xiaomi`，就会命中。名单来自微信 8.0.82 的 `Loq/b`，后续微信版本可能变化。
+
+
 > 注：风控等级只按微信进程内是否加载本方案相关的 LSPosed/Xposed 模块做相对比较，不是封号概率或实测统计。KernelSU/root、boot classpath 调整和本地实验数据仍有被检测或风控的可能，本方案不能保证零风险。
 
 **本方案的微信风控说明文案：**
