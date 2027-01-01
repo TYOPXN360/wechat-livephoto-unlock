@@ -65,7 +65,7 @@
 ## 🛠 本地构建
 
 ```bash
-# 环境要求：JDK 21、Android SDK（compileSdk 36 / buildTools 36.0.0）
+# 环境要求：JDK 21、Android SDK（compileSdk 37 / buildTools 37.0.0）
 # 1. 配置 local.properties：sdk.dir=/path/to/android-sdk
 # 2. 准备签名 keystore（可通过环境变量 KS_FILE / KS_PASS / KS_ALIAS 指定）
 

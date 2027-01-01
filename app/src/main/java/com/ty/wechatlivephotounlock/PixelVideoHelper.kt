@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.wechatlivephotounlock
 
 import android.media.MediaCrypto
 import android.media.MediaFormat

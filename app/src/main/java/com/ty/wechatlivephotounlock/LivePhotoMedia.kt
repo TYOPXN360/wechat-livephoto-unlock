@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.wechatlivephotounlock
 
 import java.io.File
 import java.io.FileOutputStream

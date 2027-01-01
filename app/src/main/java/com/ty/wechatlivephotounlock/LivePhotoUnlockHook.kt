@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.wechatlivephotounlock
 
 import android.app.Application
 import android.content.Context
@@ -52,6 +52,10 @@ class LivePhotoUnlockHook : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (MediaProviderLivePhoto.isMediaProviderPackage(param.packageName)) {
+            registerMediaProviderHooks(param)
+            return
+        }
         if (param.packageName != PKG_WECHAT) return
         if (!isMainProcess()) return
 
@@ -92,6 +96,37 @@ class LivePhotoUnlockHook : XposedModule() {
                     result
                 }
         } catch (_: Throwable) {}
+    }
+
+    /**
+     * MediaProvider 分支：只 hook 查询入口，实际改写由 [MediaProviderLivePhoto] 完成。
+     * 微信分支保持原样，LSPosed 作用域只勾 MediaProvider 时不会进入这里以外的路径。
+     */
+    private fun registerMediaProviderHooks(param: PackageReadyParam) {
+        try {
+            val cls = Class.forName("com.android.providers.media.MediaProvider", false, param.classLoader)
+            val methods = cls.declaredMethods.filter { m ->
+                m.name == "query" && m.parameterTypes.size >= 2 &&
+                    m.parameterTypes[0] == Uri::class.java &&
+                    m.parameterTypes[1].isArray &&
+                    m.parameterTypes[1].componentType == String::class.java
+            }
+            var hooked = 0
+            for (m in methods) {
+                try {
+                    m.isAccessible = true
+                    hook(m).setPriority(PRIORITY_HIGHEST).intercept { chain ->
+                        MediaProviderLivePhoto.handleQuery(chain)
+                    }
+                    hooked++
+                } catch (t: Throwable) {
+                    log(Log.WARN, TAG, "MediaProvider query hook failed: ${m.name}", t)
+                }
+            }
+            log(Log.INFO, TAG, "MediaProvider hooks registered: $hooked/${methods.size}")
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "MediaProvider hook setup failed", t)
+        }
     }
 
     // ==================== 多版本结构校验（快路径优先 → 单趟 DexProbe 兜底） ====================

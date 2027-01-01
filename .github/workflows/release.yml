@@ -19,7 +19,7 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v3
       - name: Install SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
       - name: Prepare signing key
         env:
           KS_BASE64: ${{ secrets.KS_BASE64 }}

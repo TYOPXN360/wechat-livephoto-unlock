@@ -4,16 +4,16 @@ plugins {
 
 // 签名通过环境变量 KS_FILE / KS_PASS / KS_ALIAS 配置，默认读取项目根目录 ../release.keystore
 android {
-    namespace = "me.livephoto.assist"
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    namespace = "com.ty.wechatlivephotounlock"
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
-        applicationId = "io.github.livephotounlock.next"
+        applicationId = "com.ty.wechatlivephotounlock"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 56
-        versionName = "2.16.1"
+        targetSdk = 37
+        versionCode = 57
+        versionName = "2.17.0"
     }
 
     signingConfigs {
@@ -61,7 +61,8 @@ kotlin {
 }
 
 dependencies {
-    compileOnly(libs.libxposed.api)
+    // libxposed API 102 已随仓库附带（app/libs），构建不再依赖 Maven 网络解析。
+    compileOnly(files("libs/libxposed-api-102.0.0.jar"))
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }

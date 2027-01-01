@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.wechatlivephotounlock
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
