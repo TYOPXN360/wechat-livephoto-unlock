@@ -19,10 +19,16 @@ KSU 模块的安装脚本会在非白名单设备上自动安装本模块，并�
 
 1. 模块被注入微信主进程后，只 hook 系统框架的 `android.app.Instrumentation.callApplicationOnCreate(Application)`，在微信 `Application.onCreate` 完成后取得 Application 上下文。
 2. 等待微信自己的 MMKV 初始化完成后，写入本地云控数据；最多尝试 4 次。
-3. 成功后依次弹出三条 Toast，每条单独显示：
+3. 成功后依次弹出三条 Toast，第一条为两行：
 
 ```text
 实况云控已全部写入成功
+本次修改在微信下次更新前始终保持有效
+```
+
+后两条：
+
+```text
 请取消本模块的微信作用域
 然后重启微信
 ```

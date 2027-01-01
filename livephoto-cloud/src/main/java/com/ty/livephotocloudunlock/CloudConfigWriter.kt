@@ -64,6 +64,7 @@ internal object CloudConfigWriter {
 
     private val RETRY_DELAYS_MS = longArrayOf(1_500L, 4_000L, 8_000L, 12_000L)
     private const val TOAST_INTERVAL_MS = 2_300L
+    private const val TOAST_LONG_INTERVAL_MS = 3_800L
     private val scheduled = AtomicBoolean(false)
 
     fun schedule(application: Application) {
@@ -78,7 +79,7 @@ internal object CloudConfigWriter {
                 Log.i(TAG, "live-photo switches written: ${EXPT_KEYS.size} expt, ${REPAIRER_INT_KEYS.size} repairer")
                 toastSequence(
                     application,
-                    "实况云控已全部写入成功",
+                    "实况云控已全部写入成功\n本次修改在微信下次更新前始终保持有效",
                     "请取消本模块的微信作用域",
                     "然后重启微信"
                 )
@@ -181,14 +182,19 @@ internal object CloudConfigWriter {
     private fun toastSequence(application: Application, vararg messages: String) {
         val appContext = application.applicationContext
         val handler = Handler(Looper.getMainLooper())
-        messages.forEachIndexed { index, message ->
+        var delayMs = 0L
+        for (message in messages) {
+            val isMultiline = message.contains('\n')
+            val duration = if (isMultiline) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            val nextDelay = if (isMultiline) TOAST_LONG_INTERVAL_MS else TOAST_INTERVAL_MS
             handler.postDelayed({
                 runCatching {
-                    Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, message, duration).show()
                 }.onFailure {
                     Log.w(TAG, "toast failed", it)
                 }
-            }, index * TOAST_INTERVAL_MS)
+            }, delayMs)
+            delayMs += nextDelay
         }
     }
 
