@@ -63,6 +63,7 @@ internal object CloudConfigWriter {
     )
 
     private val RETRY_DELAYS_MS = longArrayOf(1_500L, 4_000L, 8_000L, 12_000L)
+    private const val TOAST_INTERVAL_MS = 2_300L
     private val scheduled = AtomicBoolean(false)
 
     fun schedule(application: Application) {
@@ -75,14 +76,24 @@ internal object CloudConfigWriter {
             try {
                 writeAll(application)
                 Log.i(TAG, "live-photo switches written: ${EXPT_KEYS.size} expt, ${REPAIRER_INT_KEYS.size} repairer")
-                toast(application, "实况云控已全部写入成功\n请取消本模块对微信的作用域并重启微信")
+                toastSequence(
+                    application,
+                    "实况云控已全部写入成功",
+                    "请取消本模块的微信作用域",
+                    "然后重启微信"
+                )
             } catch (t: Throwable) {
                 if (attempt + 1 < RETRY_DELAYS_MS.size) {
                     Log.w(TAG, "live-photo config write attempt ${attempt + 1} failed; retrying", t)
                     scheduleAttempt(application, attempt + 1)
                 } else {
                     Log.e(TAG, "live-photo config write failed after ${attempt + 1} attempts", t)
-                    toast(application, "实况云控写入失败\n请重启微信重试，或查看 LSPosed 日志")
+                    toastSequence(
+                        application,
+                        "实况云控写入失败",
+                        "请重启微信重试",
+                        "失败详情见 LSPosed 日志"
+                    )
                 }
             }
         }, RETRY_DELAYS_MS[attempt])
@@ -167,8 +178,18 @@ internal object CloudConfigWriter {
         }
     }
 
-    private fun toast(application: Application, text: String) {
-        Toast.makeText(application.applicationContext, text, Toast.LENGTH_LONG).show()
+    private fun toastSequence(application: Application, vararg messages: String) {
+        val appContext = application.applicationContext
+        val handler = Handler(Looper.getMainLooper())
+        messages.forEachIndexed { index, message ->
+            handler.postDelayed({
+                runCatching {
+                    Toast.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Log.w(TAG, "toast failed", it)
+                }
+            }, index * TOAST_INTERVAL_MS)
+        }
     }
 
     private class Mmkv private constructor(private val handle: Any) {

@@ -1,6 +1,6 @@
 # LivePhotoCloud — 微信实况云控一次性写入（libxposed API 102）
 
-本模块与同仓库的 KernelSU boot-classpath 模块 `ksu-livephoto-oem` 配套使用。它不实现 `com.motion.core.LivePhotoCore`，也不替代系统层实况引擎，只负责在微信主进程启动后，把微信本地的实况照片相关实验/修复器开关一次性写成开启，然后弹出 Toast 提示可以关闭本模块作用域并重启微信。
+本模块与同仓库的 KernelSU boot-classpath 模块 `ksu-livephoto-oem` 配套使用。它不实现 `com.motion.core.LivePhotoCore`，也不替代系统层实况引擎，只负责在微信主进程启动后，把微信本地的实况照片相关实验/修复器开关一次性写成开启，然后依次弹出多条 Toast，提示可以关闭本模块作用域并重启微信。
 
 - 包名：`com.ty.livephotocloudunlock`
 - 应用标签：`LivePhotoCloud`
@@ -19,14 +19,23 @@ KSU 模块的安装脚本会在非白名单设备上自动安装本模块，并�
 
 1. 模块被注入微信主进程后，只 hook 系统框架的 `android.app.Instrumentation.callApplicationOnCreate(Application)`，在微信 `Application.onCreate` 完成后取得 Application 上下文。
 2. 等待微信自己的 MMKV 初始化完成后，写入本地云控数据；最多尝试 4 次。
-3. 成功后弹出 Toast：
+3. 成功后依次弹出三条 Toast，每条单独显示：
 
 ```text
 实况云控已全部写入成功
-请取消本模块对微信的作用域并重启微信
+请取消本模块的微信作用域
+然后重启微信
 ```
 
-4. 失败时也会弹出提示。写入的值保存在微信自己的 MMKV 文件中；关闭本模块作用域并重启微信后依旧有效，直到下一次微信升级或清除微信数据。
+4. 失败时依次弹出三条 Toast：
+
+```text
+实况云控写入失败
+请重启微信重试
+失败详情见 LSPosed 日志
+```
+
+写入的值保存在微信自己的 MMKV 文件中；关闭本模块作用域并重启微信后依旧有效，直到下一次微信升级或清除微信数据。
 
 模块不 hook 微信的业务类，不修改微信 APK，也不主动杀死或重启微信。
 
