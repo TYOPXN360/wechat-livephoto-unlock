@@ -12,8 +12,9 @@ OEM 实现，而不是 APK 里的桩类。
   KernelSU 启动模式。如果上一次启动在激活后没有走到 boot completed，则直接判定失败。
 - `post-mount.sh` 在 KernelSU 的阻塞 post-fs-data 阶段执行，此时 metamodule 已挂载
   完模块。它先校验模块内的两个 jar 与 `/system/framework/` 下实际挂载文件逐字节一致，
-  再向 `/data/system/environ/classpath` 的 `BOOTCLASSPATH` 和
-  `DEX2OATBOOTCLASSPATH` 追加 `/system/framework/livephoto-oem.jar`。
+  再只向 `/data/system/environ/classpath` 的 `BOOTCLASSPATH` 追加
+  `/system/framework/livephoto-oem.jar`。`DEX2OATBOOTCLASSPATH` 必须保持为
+  `BOOTCLASSPATH` 的前缀（ART 启动时强制检查），所以不能同时修改它。
 - `initrc/livephoto-oem.rc` 在 `ksud post-fs-data`（含 post-mount）结束后再次
   `load_exports`，随后启动的 zygote 会携带新的 classpath。
 - `boot-completed.sh` 检查新启动的 init 环境/系统进程环境里是否真的带上了
@@ -36,7 +37,7 @@ OEM 实现，而不是 APK 里的桩类。
 - `post-fs-data.sh` 预检失败（不支持的 Android/classpath 格式、缺文件、late-load）；
 - 上一次启动在激活后没有到达 `sys.boot_completed`（启动循环保护）；
 - `post-mount.sh` 发现挂载出来的 jar 缺失、为空或与模块源文件不一致；
-- classpath 构建/回写失败；
+- classpath 构建/回写失败，或 `DEX2OATBOOTCLASSPATH` 不再是 `BOOTCLASSPATH` 前缀；
 - `boot-completed.sh` 发现 init/系统进程的 `BOOTCLASSPATH` 中没有本模块的 jar。
 
 下一次启动时 KernelSU 会因为 `disable` 跳过该模块。修好问题后重新安装模块 zip

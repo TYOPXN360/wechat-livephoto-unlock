@@ -36,16 +36,25 @@ if [ ! -r "$EXPORTS" ] || \
     fail_and_disable "$EXPORTS missing or has an unexpected format"
 fi
 
-boot_has=0
-dex_has=0
-grep -q "^export BOOTCLASSPATH .*:$BOOT_JAR$" "$EXPORTS" && boot_has=1
-grep -q "^export DEX2OATBOOTCLASSPATH .*:$BOOT_JAR$" "$EXPORTS" && dex_has=1
-if [ "$boot_has" -eq 1 ] && [ "$dex_has" -eq 1 ]; then
+BCP_LINE="$(grep '^export BOOTCLASSPATH ' "$EXPORTS" | head -n 1)"
+DEX2_LINE="$(grep '^export DEX2OATBOOTCLASSPATH ' "$EXPORTS" | head -n 1)"
+BCP_VALUE="${BCP_LINE#export BOOTCLASSPATH }"
+DEX2_VALUE="${DEX2_LINE#export DEX2OATBOOTCLASSPATH }"
+if [ -z "$BCP_VALUE" ] || [ -z "$DEX2_VALUE" ]; then
+    fail_and_disable 'empty bootclasspath value'
+fi
+# ART requires DEX2OATBOOTCLASSPATH to remain a prefix of BOOTCLASSPATH. Only
+# BOOTCLASSPATH is extended here; touching DEX2OATBOOTCLASSPATH makes zygote
+# abort with "DEX2OATBOOTCLASSPATH must be a prefix of BOOTCLASSPATH".
+case "$BCP_VALUE" in
+    "$DEX2_VALUE":*) : ;;
+    *) fail_and_disable 'DEX2OATBOOTCLASSPATH is not a prefix of BOOTCLASSPATH' ;;
+esac
+
+if grep -q "^export BOOTCLASSPATH .*:$BOOT_JAR$" "$EXPORTS"; then
     need_write=0
-elif [ "$boot_has" -eq 0 ] && [ "$dex_has" -eq 0 ]; then
-    need_write=1
 else
-    fail_and_disable 'classpath file is partially modified'
+    need_write=1
 fi
 
 : > "$PENDING_MARKER" 2>/dev/null || fail_and_disable 'cannot write boot-pending marker'
@@ -58,13 +67,11 @@ TMP="$MODDIR/.classpath.livephoto-oem.tmp"
 BACKUP="$MODDIR/.classpath.livephoto-oem.bak"
 if ! sed \
     -e "/^export BOOTCLASSPATH /s|\$|:$BOOT_JAR|" \
-    -e "/^export DEX2OATBOOTCLASSPATH /s|\$|:$BOOT_JAR|" \
     "$EXPORTS" > "$TMP"; then
     rm -f "$TMP"
     fail_and_disable 'failed to build augmented classpath'
 fi
-if ! grep -q "^export BOOTCLASSPATH .*:$BOOT_JAR$" "$TMP" || \
-   ! grep -q "^export DEX2OATBOOTCLASSPATH .*:$BOOT_JAR$" "$TMP"; then
+if ! grep -q "^export BOOTCLASSPATH .*:$BOOT_JAR$" "$TMP"; then
     rm -f "$TMP"
     fail_and_disable 'augmented classpath validation failed'
 fi
