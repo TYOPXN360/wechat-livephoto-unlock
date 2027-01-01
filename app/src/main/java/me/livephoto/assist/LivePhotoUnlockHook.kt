@@ -2,7 +2,6 @@ package me.livephoto.assist
 
 import android.app.Application
 import android.content.Context
-import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
 import android.os.Process
@@ -11,54 +10,55 @@ import android.util.Log
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.io.File
-import java.io.RandomAccessFile
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /**
  * 微信实况照片解锁（libxposed 102，纯 Kotlin）。
  *
- * 核心模型（逆向结论）：
- *   - 所有官方 APK/补丁里的 com.motion.core.LivePhotoCore 都是桩类：
- *     initCore/exportLivePhoto 返回 -1000，isLivePhoto 返回空表，
- *     且判定语义是【返回 0 才算成功】→ 纯 APK 在任何机型上都没有完整实况能力。
- *   - 厂商白名单（小米/OV/荣耀等）只决定是否创建核心实例（wp.b.b），
- *     不提供实现本身；能用的设备必然运行着带真核心的构建。
- *   - 聊天查看门控 nm5/f.a() = RepairerConfig_Chatting_C2C_Live_Preview_V2==1 && wp.b.e
- *
- * 实现要点：
- *   1. hook 注册时机：Instrumentation.callApplicationOnCreate 之后（Tinker 补丁
- *      已挂载），用 app.classLoader 解析类——否则 hook 挂在原版类上全部失效。
- *   2. 桩类接管：
- *        initCore → 0、isSupport → true、getCoreMetaData → ""
- *        isLivePhoto → 真实识别（MediaStore 解析 + 文件尾 ftyp 扫描）
- *        getVideoMetaData → 提取内嵌 MP4 + mvhd 时长，返回微信约定 JSON
- *        exportLivePhoto → 图+视频合成动态 JPEG（保存到相册带 LIVE 标记）
- *   3. 配置写入持久收敛：写后读回校验；MMKV.initialize/mmkvWithID 双钩子对齐
- *      微信生命周期；补丁版 MMKV 需先 initialize（幂等），有重入保护防递归。
- *   4. 补丁自退位：检测到已安装补丁时自动放行原生实现。
- *
- * 风控面：只写微信官方 MMKV 本地配置，hook 只覆盖腾讯无功能的桩类与 MMKV 观察点，
- *   不触碰网络层与消息内容上报。
+ * v2.12.0（8.0.81 适配 + 相册性能优化）：
+ *   1. 修复 8.0.81 启动卡死/ANR：不再主动调用 MMKV.initialize(ctx)（避免覆盖微信 MMKV 2.x 的
+ *      nativeWriteLogFunc 回调导致后台线程持锁崩溃并死锁主线程），改为等待微信初始化就绪后直接
+ *      以多进程模式打开；同时移除对全部 MMKV.mmkvWithID 重载的高频热路径 hook。
+ *   2. 修复 8.0.81 查看门控失效与误 hook：storage 消息类从 e9 变为 i9，原版探测失败后误将
+ *      lo5.f.a()V（AnimOutAction）当成门控 hook；新版按完整签名 (a()Z + b(storage.*)Z) 严格校验，
+ *      精准命中 aw5.i。
+ *   3. 加速冷启动与相册加载：优先反射校验快路径（8.0.81 冷启动免扫 180MB dex），兜底单趟 DexProbe；
+ *      相册识别引入 XMP 头部快检 + 偏移定向校验 + 普通 JPEG 尾标(FF D9)秒排 + 内存 LRU 缓存 +
+ *      批量并发扫描；视频提取/缩略图/导出全链路流式拷贝，支持 100MB+ 超大实况图。
+ *   4. 不在微信数据目录写入额外缓存文件，精简日志输出。
  */
 class LivePhotoUnlockHook : XposedModule() {
 
     /** 已解析的实况包装类（多版本自适应匹配结果） */
     private var wrapperClass: Class<*>? = null
 
+    /** 已解析的 remux 结果类名（避免发送时重复扫描 APK） */
+    @Volatile
+    private var remuxResultClassName: String? = null
+
     /** 真补丁已安装时置 true：所有核心方法 hook 自动放行原生实现（模块退位） */
     @Volatile
     private var nativePatchMode = false
 
+    /** 批量相册检测专用守护线程池（仅在批量较大时启用） */
+    private val scanExecutor by lazy {
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        Executors.newFixedThreadPool(threads) { r ->
+            Thread(r, "lp-scan").apply { isDaemon = true }
+        }
+    }
+
     override fun onPackageReady(param: PackageReadyParam) {
         if (param.packageName != PKG_WECHAT) return
-
         if (!isMainProcess()) return
 
         // ===== 1. 等 Application 创建完成（Tinker 补丁已挂载）后，用最终 classloader 注册全部 hook =====
         try {
             val ins = Class.forName("android.app.Instrumentation", false, param.classLoader)
-            val m = ins.getDeclaredMethod(
-                "callApplicationOnCreate", Application::class.java
-            )
+            val m = ins.getDeclaredMethod("callApplicationOnCreate", Application::class.java)
             hook(m)
                 .setPriority(PRIORITY_HIGHEST)
                 .intercept { chain ->
@@ -79,7 +79,7 @@ class LivePhotoUnlockHook : XposedModule() {
             log(Log.ERROR, TAG, "Instrumentation hook setup failed", t)
         }
 
-        // ===== 2. 每次 Activity onResume 兜底重试 =====
+        // ===== 2. Activity onResume 兜底重试（配置写完后即短路零开销） =====
         try {
             val ins = Class.forName("android.app.Instrumentation", false, param.classLoader)
             val m = ins.getDeclaredMethod("callActivityOnResume", android.app.Activity::class.java)
@@ -91,23 +91,23 @@ class LivePhotoUnlockHook : XposedModule() {
                     }
                     result
                 }
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "onResume hook setup failed (non-fatal)", t)
-        }
+        } catch (_: Throwable) {}
     }
 
-    /** 多版本自适应：名单快路径 → dex 结构探测兜底（内含 LivePhotoCore 类型字段的类） */
-    private fun findLivePhotoWrapper(loader: ClassLoader): Class<*>? {
-        for (name in WRAPPER_CANDIDATES) {
-            try {
-                val cls = Class.forName(name, false, loader)
-                if (findCoreField(cls) != null) return cls
-            } catch (_: Throwable) {}
-        }
-        // 兜底：扫 APK field_ids，找「持有 LivePhotoCore 类型字段的类」
-        val probed = runCatching { DexProbe.findWrapper(appApkPath()) }.getOrNull() ?: return null
-        return try { Class.forName(probed, false, loader) } catch (_: Throwable) { null }
-    }
+    // ==================== 多版本结构校验（快路径优先 → 单趟 DexProbe 兜底） ====================
+
+    private data class ResolvedRemux(
+        val workerClass: Class<*>,
+        val chatMethod: Method,
+        val snsMethod: Method,
+        val resultName: String
+    )
+
+    private data class ResolvedGate(
+        val gateClass: Class<*>,
+        val aMethod: Method,
+        val bMethod: Method
+    )
 
     /** 找到 LivePhotoCore 类型的字段（类型匹配，不依赖字段名） */
     private fun findCoreField(wrapper: Class<*>): java.lang.reflect.Field? {
@@ -115,44 +115,134 @@ class LivePhotoUnlockHook : XposedModule() {
             ?: wrapper.declaredFields.firstOrNull { it.type.name == CLS_CORE }
     }
 
-    /** 在补丁已加载的最终 classloader 上注册所有 hook */
-    private fun registerAllHooks(loader: ClassLoader) {
-        // ----- 实况包装类 <clinit> 后：e=true + 创建核心实例 b -----
-        try {
-            val wpb = findLivePhotoWrapper(loader) ?: throw ClassNotFoundException("no wrapper found for candidates $WRAPPER_CANDIDATES")
-            wrapperClass = wpb
-            hookClassInitializer(wpb)
-                .setPriority(PRIORITY_HIGHEST)
-                .intercept { chain ->
-                    val result = chain.proceed()
-                    if (nativePatchMode) {
-                        log(Log.INFO, TAG, "stage-1: native patch active, ${wpb.name} untouched")
-                        return@intercept result
-                    }
-                    val eOk = setStaticBool(wpb, "e", true)
-                    val bOk = installCoreInstance(wpb, loader)
-                    log(
-                        Log.INFO, TAG,
-                        "stage-1: ${wpb.name} clinit done, e=$eOk, b-installed=$bOk"
-                    )
-                    result
-                }
-            log(Log.INFO, TAG, "stage-1 hook registered on ${wpb.name}")
-        } catch (t: Throwable) {
-            log(Log.ERROR, TAG, "wrapper hook setup failed (version changed?)", t)
+    /** 严格校验查看门控：必须同时声明无参 a()Z 与单参 b(com.tencent.mm.storage.*)Z */
+    private fun matchViewGate(cls: Class<*>): ResolvedGate? {
+        val a = cls.declaredMethods.firstOrNull {
+            it.name == "a" && it.parameterTypes.isEmpty() && it.returnType == Boolean::class.javaPrimitiveType
+        } ?: return null
+        val b = cls.declaredMethods.firstOrNull {
+            it.name == "b" && it.parameterTypes.size == 1 &&
+                it.parameterTypes[0].name.startsWith(PKG_STORAGE_PREFIX) &&
+                it.returnType == Boolean::class.javaPrimitiveType
+        } ?: return null
+        return ResolvedGate(cls, a, b)
+    }
+
+    /** 严格校验 remux worker：同类同时具备聊天 (String,String,String,..,Continuation)->Object 与 SNS (RecordConfigProvider,Continuation)->Object */
+    private fun matchRemuxWorker(cls: Class<*>, resultHint: String, loader: ClassLoader): ResolvedRemux? {
+        var chat: Method? = null
+        var sns: Method? = null
+        for (m in cls.declaredMethods) {
+            if (m.returnType != Any::class.java) continue
+            val p = m.parameterTypes
+            if (p.size >= 4 &&
+                p[0] == String::class.java && p[1] == String::class.java && p[2] == String::class.java &&
+                p.last().name == CLS_CONT
+            ) {
+                chat = m
+            } else if (p.size == 2 && p[0].name == CLS_PROVIDER && p[1].name == CLS_CONT) {
+                sns = m
+            }
+        }
+        if (chat == null || sns == null) return null
+        val validResult = resultHint.takeIf { hasZiConstructor(it, loader) } ?: ""
+        return ResolvedRemux(cls, chat, sns, validResult)
+    }
+
+    private fun hasZiConstructor(className: String, loader: ClassLoader): Boolean {
+        if (className.isEmpty()) return false
+        return try {
+            Class.forName(className, false, loader).getDeclaredConstructor(
+                Boolean::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            )
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun resolveTargets(loader: ClassLoader): Triple<Class<*>?, ResolvedGate?, ResolvedRemux?> {
+        // 1. 反射快路径（结构校验，不会误中改名后的无关类）
+        var wrapper: Class<*>? = null
+        for (name in WRAPPER_CANDIDATES) {
+            val cls = runCatching { Class.forName(name, false, loader) }.getOrNull() ?: continue
+            if (findCoreField(cls) != null) { wrapper = cls; break }
         }
 
-        // ----- LivePhotoCore 桩方法接管 -----
+        var gate: ResolvedGate? = null
+        for (name in VIEW_GATE_CANDIDATES) {
+            val cls = runCatching { Class.forName(name, false, loader) }.getOrNull() ?: continue
+            val matched = matchViewGate(cls)
+            if (matched != null) { gate = matched; break }
+        }
+
+        var remux: ResolvedRemux? = null
+        for ((workerName, resultName) in REMUX_CANDIDATES) {
+            val cls = runCatching { Class.forName(workerName, false, loader) }.getOrNull() ?: continue
+            val matched = matchRemuxWorker(cls, resultName, loader)
+            if (matched != null && matched.resultName.isNotEmpty()) { remux = matched; break }
+        }
+
+        // 2. 任一未命中时，单趟扫描 APK 补全（微信升级漂移自适应）
+        if (wrapper == null || gate == null || remux == null) {
+            val probed = runCatching {
+                DexProbe.probeAll(
+                    appApkPath(),
+                    needWrapper = wrapper == null,
+                    needViewGate = gate == null,
+                    needRemux = remux == null
+                )
+            }.getOrNull()
+
+            if (wrapper == null && probed?.wrapper != null) {
+                val cls = runCatching { Class.forName(probed.wrapper, false, loader) }.getOrNull()
+                if (cls != null && findCoreField(cls) != null) wrapper = cls
+            }
+            if (gate == null && probed?.viewGate != null) {
+                val cls = runCatching { Class.forName(probed.viewGate, false, loader) }.getOrNull()
+                if (cls != null) gate = matchViewGate(cls)
+            }
+            if (remux == null && probed?.remux != null) {
+                val cls = runCatching { Class.forName(probed.remux.worker, false, loader) }.getOrNull()
+                if (cls != null) remux = matchRemuxWorker(cls, probed.remux.result, loader)
+            }
+        }
+        return Triple(wrapper, gate, remux)
+    }
+
+    /** 在补丁已加载的最终 classloader 上注册所有 hook */
+    private fun registerAllHooks(loader: ClassLoader) {
+        val (wpb, resolvedGate, resolvedRemux) = resolveTargets(loader)
+
+        // ----- 1. 实况包装类 <clinit> 后：e=true + 创建核心实例 b -----
+        if (wpb != null) {
+            wrapperClass = wpb
+            try {
+                hookClassInitializer(wpb)
+                    .setPriority(PRIORITY_HIGHEST)
+                    .intercept { chain ->
+                        val result = chain.proceed()
+                        if (!nativePatchMode) {
+                            setStaticBool(wpb, true)
+                            installCoreInstance(wpb, loader)
+                        }
+                        result
+                    }
+            } catch (t: Throwable) {
+                log(Log.ERROR, TAG, "wrapper clinit hook failed on ${wpb.name}", t)
+            }
+        } else {
+            log(Log.ERROR, TAG, "wrapper class not found")
+        }
+
+        // ----- 2. LivePhotoCore 桩方法接管 -----
         try {
             val core = Class.forName(CLS_CORE, false, loader)
 
             hook(core.getDeclaredMethod("initCore", Context::class.java))
                 .setPriority(PRIORITY_HIGHEST)
-                .intercept { chain ->
-                    if (nativePatchMode) { chain.proceed() } else {
-                        log(Log.INFO, TAG, "core.initCore(${argsString(chain.getArgs())}) -> 0"); 0
-                    }
-                }
+                .intercept { chain -> if (nativePatchMode) chain.proceed() else 0 }
 
             hook(core.getDeclaredMethod("isSupport"))
                 .setPriority(PRIORITY_HIGHEST)
@@ -160,11 +250,7 @@ class LivePhotoUnlockHook : XposedModule() {
 
             hook(core.getDeclaredMethod("getCoreMetaData"))
                 .setPriority(PRIORITY_HIGHEST)
-                .intercept { chain ->
-                    if (nativePatchMode) chain.proceed() else {
-                        log(Log.INFO, TAG, "core.getCoreMetaData() probed -> \"\""); ""
-                    }
-                }
+                .intercept { chain -> if (nativePatchMode) chain.proceed() else CORE_META_JSON }
 
             hook(core.getDeclaredMethod("getVideoMetaData", Long::class.javaPrimitiveType, String::class.java))
                 .setPriority(PRIORITY_HIGHEST)
@@ -172,10 +258,7 @@ class LivePhotoUnlockHook : XposedModule() {
                     if (nativePatchMode) chain.proceed() else {
                         val mediaId = (chain.getArgs()[0] as? Number)?.toLong() ?: -1L
                         val savePath = chain.getArgs()[1] as? String ?: ""
-                        log(Log.INFO, TAG, "core.getVideoMetaData(mediaId=$mediaId, savePath=$savePath)")
-                        val json = tryExtractVideo(mediaId, savePath)
-                        if (json != null) { log(Log.INFO, TAG, "core.getVideoMetaData -> $json"); json }
-                        else { log(Log.WARN, TAG, "core.getVideoMetaData -> \"\""); "" }
+                        tryExtractVideo(mediaId, savePath) ?: ""
                     }
                 }
 
@@ -183,10 +266,9 @@ class LivePhotoUnlockHook : XposedModule() {
                 .setPriority(PRIORITY_HIGHEST)
                 .intercept { chain ->
                     if (nativePatchMode) chain.proceed() else {
+                        @Suppress("UNCHECKED_CAST")
                         val ids = (chain.getArgs()[0] as? List<Long>) ?: emptyList()
-                        val map = detectLivePhotos(ids)
-                        log(Log.INFO, TAG, "core.isLivePhoto(${ids.size} ids) -> ${map.count { it.value }} live")
-                        map
+                        detectLivePhotos(ids)
                     }
                 }
 
@@ -195,279 +277,164 @@ class LivePhotoUnlockHook : XposedModule() {
                 .intercept { chain ->
                     if (nativePatchMode) chain.proceed() else {
                         val json = chain.getArgs()[0] as? String ?: ""
-                        val ok = tryExportLivePhoto(json)
-                        log(Log.INFO, TAG, "core.exportLivePhoto -> ${if (ok) 0 else -1000}")
-                        if (ok) 0 else chain.proceed()
+                        if (tryExportLivePhoto(json)) 0 else chain.proceed()
                     }
                 }
-
-            log(Log.INFO, TAG, "core hooks registered on $CLS_CORE")
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "core hook setup failed", t)
         }
 
-        // ----- 包装类 b() 校验放行（放行 ratio error / 格式不兼容等所有校验） -----
-        try {
-            val wpb = wrapperClass ?: throw IllegalStateException("wrapper class not resolved")
-            val bMethod = wpb.getDeclaredMethod(
-                "b", Long::class.javaPrimitiveType, String::class.java,
-                String::class.java, Long::class.javaPrimitiveType
-            )
-            hook(bMethod)
-                .setPriority(PRIORITY_HIGHEST)
-                .intercept { chain ->
-                    val result = chain.proceed()
-                    if (result != null) {
-                        try {
-                            val cls = result.javaClass
-                            val t0 = cls.getDeclaredField("a").apply { isAccessible = true }.get(result)
-                            if (t0 != null) {
-                                val t0Cls = t0.javaClass
-                                val successField = t0Cls.getDeclaredField("a").apply { isAccessible = true }
-                                val origSuccess = successField.getBoolean(t0)
-                                successField.setBoolean(t0, true)
-                                val errField = t0Cls.getDeclaredField("b").apply { isAccessible = true }
-                                val origErr = errField.getInt(t0)
-                                if (!origSuccess) {
-                                    errField.setInt(t0, 0)
-                                }
-                                if (!origSuccess) {
-                                    val mediaId = (chain.getArgs().firstOrNull() as? Number)?.toLong() ?: -1L
-                                    log(Log.INFO, TAG, "wp/b.b forced: origSuccess=false origErr=$origErr -> true id=$mediaId")
+        // ----- 3. 包装类 b() 校验放行（放行 ratio error / 时长限制等校验） -----
+        if (wpb != null) {
+            runCatching {
+                val bMethod = wpb.getDeclaredMethod(
+                    "b", Long::class.javaPrimitiveType, String::class.java,
+                    String::class.java, Long::class.javaPrimitiveType
+                )
+                hook(bMethod)
+                    .setPriority(PRIORITY_HIGHEST)
+                    .intercept { chain ->
+                        val result = chain.proceed()
+                        if (result != null) {
+                            runCatching {
+                                val t0 = result.javaClass.getDeclaredField("a").apply { isAccessible = true }.get(result)
+                                if (t0 != null) {
+                                    val t0Cls = t0.javaClass
+                                    val successField = t0Cls.getDeclaredField("a").apply { isAccessible = true }
+                                    if (!successField.getBoolean(t0)) {
+                                        successField.setBoolean(t0, true)
+                                        t0Cls.getDeclaredField("b").apply { isAccessible = true }.setInt(t0, 0)
+                                    }
                                 }
                             }
-                        } catch (t: Throwable) {
-                            log(Log.WARN, TAG, "wp/b.b force success failed", t)
                         }
+                        result
                     }
-                    result
-                }
-        } catch (_: Throwable) {}
-
-        // ----- 强制聊天实况查看门控（结构：a()Z 总开关 × b(msg)Z 单条消息；两处缺一不可） -----
-        // 3141 真门控 = lo5.f（a()= rj(Preview)==1 && vq.b.e；b(msg)= 伴生文件检查），nm5.f 只是对话框回调类，hook 它无效。
-        // 3180 真门控 = mq5.f（同构，类名漂移）。修法三层：Preview 默认值 -> 1（根因，白名单绕过）+
-        // 门控 a() -> true（结构扫描定位，不依赖类名）+ b(msg) 失败时放行（伴生文件缺失兜底）。
-        // ponytail: 只扫 dex 内 a()Z+b(msg)Z 同构类；若以后门控改签名，加候选再扫。
-        try {
-            runCatching {
-                val cfg = Class.forName("com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveImagePreview", false, loader)
-                // ponytail: 不卡返回类型——3141 的 c() 返回 String/走 i()，3180 返回 Object；无参名 c 即唯一。
-                val c = cfg.declaredMethods.firstOrNull {
-                    it.name == "c" && it.parameterTypes.isEmpty()
-                } ?: error("c() not found")
-                hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> 1 }
-                log(Log.INFO, TAG, "preview config default forced: ${cfg.simpleName}.c() -> 1")
-            }.onFailure { log(Log.WARN, TAG, "preview config hook failed", it) }
-            // 门控 a()：先按结构找（a()Z + b(msg)Z 同类），找不到再回退旧名单
-            val gate = runCatching { DexProbe.findViewGate(appApkPath())?.let { Class.forName(it, false, loader) } }.getOrNull()
-            if (gate != null) {
-                runCatching {
-                    hook(gate.getDeclaredMethod("a")).setPriority(PRIORITY_HIGHEST).intercept { _ -> true }
-                    log(Log.INFO, TAG, "preview gate: ${gate.name}.a() -> true")
-                }.onFailure { log(Log.WARN, TAG, "preview gate a() hook failed on ${gate.name}", it) }
-                // b(msg)：返回 true=已过期不可播；只把过期放行为未过期（true->false），未过期保持 false 让 K() 继续验 XML
-                runCatching {
-                    val bmp = gate.declaredMethods.firstOrNull { m ->
-                        m.name == "b" && m.parameterTypes.size == 1 &&
-                            m.parameterTypes[0].name == "com.tencent.mm.storage.e9" &&
-                            m.returnType == Boolean::class.javaPrimitiveType
-                    } ?: error("b(msg) not found on ${gate.name}")
-                    hook(bmp).setPriority(PRIORITY_HIGHEST).intercept { chain ->
-                        val msg = chain.getArgs().firstOrNull()
-                        val orig = (chain.proceed() as? Boolean) ?: false
-                        val out = if (orig) false else orig
-                        // ponytail: 只打 true->false 那条，正常 false 不刷屏。
-                        if (orig) {
-                            val id = runCatching {
-                                msg!!.javaClass.getMethod("getMsgId").invoke(msg)
-                            }.getOrNull()
-                            log(Log.INFO, TAG, "preview gate: ${gate.name}.b(msgId=$id) $orig->$out")
-                        }
-                        out
-                    }
-                    log(Log.INFO, TAG, "preview gate: ${gate.name}.b(msg) expired->false")
-                }.onFailure { log(Log.WARN, TAG, "preview gate b(msg) hook skipped", it) }
-                // K() 最终判定 iu.l1.b(xml, isSend)：消息 XML 无实况附件即 false。
-                // 若门控全放行仍无按钮，说明消息体本身没带实况数据——打一条区分责任。
-                runCatching {
-                    val l1 = Class.forName("iu.l1", false, loader)
-                    val b = l1.declaredMethods.firstOrNull { m ->
-                        m.name == "b" && m.parameterTypes.size == 2 &&
-                            m.returnType == Boolean::class.javaPrimitiveType
-                    } ?: error("iu.l1.b not found")
-                    hook(b).setPriority(PRIORITY_HIGHEST).intercept { chain ->
-                        val r = (chain.proceed() as? Boolean) ?: false
-                        if (!r) log(Log.INFO, TAG, "preview gate: iu.l1.b(xml)->false (msg has no live attach?)")
-                        r
-                    }
-                    log(Log.INFO, TAG, "preview gate: iu.l1.b(xml) traced")
-                }.onFailure { log(Log.WARN, TAG, "iu.l1 trace skipped", it) }
-                // q1.B 静态总开关：画廊构造时 B = gate.a() 赋值一次；若构造时序早于 hook 就恒 false。
-                // 直接置 true，不等构造赋值（ponytail：字段名 B 单字母，混淆后稳定因为是 q1 内唯一 static boolean？否——按类型+static 找，找不到就跳过）。
-                runCatching {
-                    val q1 = Class.forName("com.tencent.mm.ui.chatting.gallery.q1", false, loader)
-                    val f = q1.declaredFields.firstOrNull {
-                        java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaPrimitiveType
-                    } ?: error("q1 static boolean not found")
-                    f.isAccessible = true
-                    f.setBoolean(null, true)
-                    log(Log.INFO, TAG, "preview gate: q1.${f.name}=true (static B)")
-                }.onFailure { log(Log.WARN, TAG, "q1.B force skipped", it) }
-            } else {
-                for (gateName in arrayOf("nm5.f", "mq5.f", "lo5.f")) {
-                    runCatching {
-                        val g = Class.forName(gateName, false, loader)
-                        hook(g.getDeclaredMethod("a")).setPriority(PRIORITY_HIGHEST).intercept { _ -> true }
-                        log(Log.INFO, TAG, "preview gate: $gateName.a() -> true")
-                    }
-                }
             }
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "preview gate hook failed", t)
         }
 
-        // ----- 3180 共享设备断言（根因：mq5/bk4/jw3/og3 等 4+ 处由直读 wp.b.e 改为 ss/v.c()，hook 一处全通；旧版无此方法则跳过） -----
-        // ponytail: 只 hook 无参 c()Z；若以后新增重载/改名，改签名扫描再加。
+        // ----- 4. 聊天实况查看与发送门控（RepairerConfig 默认值 + gate.a()Z + gate.b(msg)Z） -----
+        for (cfgName in arrayOf(
+            CLS_PREVIEW_CFG,
+            CLS_SEND_CFG,
+            CLS_ALBUM_AUTO_CFG
+        )) {
+            runCatching {
+                val cfg = Class.forName(cfgName, false, loader)
+                val c = cfg.declaredMethods.firstOrNull { it.name == "c" && it.parameterTypes.isEmpty() }
+                if (c != null) {
+                    hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> 1 }
+                }
+            }
+        }
+
+        if (resolvedGate != null) {
+            runCatching {
+                hook(resolvedGate.aMethod).setPriority(PRIORITY_HIGHEST).intercept { _ -> true }
+            }.onFailure { log(Log.ERROR, TAG, "preview gate a() hook failed", it) }
+
+            runCatching {
+                hook(resolvedGate.bMethod).setPriority(PRIORITY_HIGHEST).intercept { chain ->
+                    val orig = (chain.proceed() as? Boolean) ?: false
+                    if (orig) false else orig
+                }
+            }.onFailure { log(Log.ERROR, TAG, "preview gate b(msg) hook failed", it) }
+        } else {
+            log(Log.WARN, TAG, "view gate not found")
+        }
+
+        // 兼容 8.0.78 等旧版的静态画廊开关 q1.B 与 ss.v.c()Z（8.0.81 不存在则静默跳过）
+        runCatching {
+            val q1 = Class.forName("com.tencent.mm.ui.chatting.gallery.q1", false, loader)
+            val f = q1.declaredFields.firstOrNull {
+                Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaPrimitiveType
+            }
+            if (f != null) {
+                f.isAccessible = true
+                f.setBoolean(null, true)
+            }
+        }
         runCatching {
             val v = Class.forName("ss.v", false, loader)
             val c = v.getDeclaredMethod("c")
-            hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> true }
-            log(Log.INFO, TAG, "os-support gate: ss.v.c() -> true")
-        }.onFailure { log(Log.WARN, TAG, "ss.v.c hook skipped (pre-3180?)", it) }
-
-        // ----- 设备 HEVC 硬件编码能力放行（让 Pixel 走硬件编码器，不卡软编） -----
-        try {
-            val checkerCls = Class.forName("px3.n", false, loader)
-            for (m in checkerCls.methods) {
-                if (m.name == "c" && m.parameterTypes.size == 1 && m.returnType == Boolean::class.javaPrimitiveType) {
-                    hook(m)
-                        .setPriority(PRIORITY_HIGHEST)
-                        .intercept { _ -> true }
-                    break
-                }
+            if (c.returnType == Boolean::class.javaPrimitiveType) {
+                hook(c).setPriority(PRIORITY_HIGHEST).intercept { _ -> true }
             }
-        } catch (_: Throwable) {}
-
-        // ----- 直通 Remux 转码：跳过软/硬编直接复制目标文件（解决聊天与朋友圈转码卡死/降级/发表失败） -----
-        // 结构探测：同类含「三 String 挂起」+「RecordConfigProvider 挂起」= remux worker（三版验证）
-        try {
-            val probed = DexProbe.findRemux(appApkPath())
-            val remuxCls = probed?.let { p ->
-                runCatching { Class.forName(p.worker, false, loader) }.getOrNull().also {
-                    if (it != null) log(Log.INFO, TAG, "dex-probe remux: ${p.worker}.${p.chat}/${p.sns} -> ${p.result}")
-                }
-            } ?: throw ClassNotFoundException("no remux class (dex-probe failed)")
-            for (m in remuxCls.methods) {
-                // 1. 聊天 C2C 实况转码直通（签名特征：3+ 参且前 3 参均为 String；src,dst,thumb）
-                if (m.name == probed?.chat || (probed == null && m.parameterTypes.size >= 4 &&
-                            m.parameterTypes[0] == String::class.java && m.parameterTypes[1] == String::class.java &&
-                            m.parameterTypes[2] == String::class.java && m.name.length <= 2)) {
-                    hook(m)
-                        .setPriority(PRIORITY_HIGHEST)
-                        .intercept { chain ->
-                            val args = chain.getArgs()
-                            val srcPath = args[0] as? String ?: ""
-                            val dstPath = args[1] as? String ?: ""
-                            val thumbPath = args.getOrNull(2) as? String ?: ""
-                            log(Log.INFO, TAG, "chat remux bypass: src=$srcPath dst=$dstPath thumb=$thumbPath")
-                            var copyOk = false
-                            if (srcPath.isNotEmpty() && dstPath.isNotEmpty()) {
-                                try {
-                                    val src = File(srcPath)
-                                    val dst = File(dstPath)
-                                    dst.parentFile?.mkdirs()
-                                    if (src.isFile && src.length() > 0L) {
-                                        src.copyTo(dst, overwrite = true)
-                                        copyOk = true
-                                        log(Log.INFO, TAG, "chat remux copy ok: ${src.length()}B -> $dstPath")
-                                    }
-                                } catch (t: Throwable) {
-                                    log(Log.ERROR, TAG, "chat remux copy failed", t)
-                                }
-                            }
-                            ensureThumbFile(srcPath, thumbPath)
-                            newRemuxResult(loader, copyOk) ?: chain.proceed()
-                        }
-                    log(Log.INFO, TAG, "${remuxCls.name}.${m.name} (chat remux) bypass hooked")
-                }
-
-                // 2. 朋友圈 SNS 实况转码直通（签名特征：2 参 RecordConfigProvider + Continuation）
-                if (m.parameterTypes.size == 2 && m.parameterTypes[0].name == "com.tencent.mm.plugin.recordvideo.jumper.RecordConfigProvider") {
-                    hook(m)
-                        .setPriority(PRIORITY_HIGHEST)
-                        .intercept { chain ->
-                            val provider = chain.getArgs()[0]
-                            var srcPath = ""
-                            var dstPath = ""
-                            var thumbPath = ""
-                            if (provider != null) {
-                                try {
-                                    val pCls = provider.javaClass
-                                    srcPath = (pCls.getField("A").get(provider) as? String)
-                                        ?: (pCls.getDeclaredField("A").apply { isAccessible = true }.get(provider) as? String) ?: ""
-                                    dstPath = (pCls.getField("B").get(provider) as? String)
-                                        ?: (pCls.getDeclaredField("B").apply { isAccessible = true }.get(provider) as? String) ?: ""
-                                    thumbPath = (pCls.getField("C").get(provider) as? String)
-                                        ?: (pCls.getDeclaredField("C").apply { isAccessible = true }.get(provider) as? String) ?: ""
-                                } catch (t: Throwable) {
-                                    log(Log.WARN, TAG, "sns remux provider read failed", t)
-                                }
-                            }
-                            log(Log.INFO, TAG, "sns remux bypass: src=$srcPath dst=$dstPath thumb=$thumbPath")
-                            var copyOk = false
-                            if (srcPath.isNotEmpty() && dstPath.isNotEmpty()) {
-                                try {
-                                    val src = File(srcPath)
-                                    val dst = File(dstPath)
-                                    dst.parentFile?.mkdirs()
-                                    if (src.isFile && src.length() > 0L) {
-                                        src.copyTo(dst, overwrite = true)
-                                        copyOk = true
-                                        log(Log.INFO, TAG, "sns remux copy ok: ${src.length()}B -> $dstPath")
-                                    }
-                                } catch (t: Throwable) {
-                                    log(Log.ERROR, TAG, "sns remux copy failed", t)
-                                }
-                            }
-                            ensureThumbFile(srcPath, thumbPath)
-                            newRemuxResult(loader, copyOk) ?: chain.proceed()
-                        }
-                    log(Log.INFO, TAG, "${remuxCls.name}.${m.name} (sns remux) bypass hooked")
-                }
-            }
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "remux bypass hook setup failed (non-fatal)", t)
         }
 
-        // ----- Android 17 跨进程 Parcelable 脱敏传递（解决 system_server 反序列化 BadParcelableException） -----
-        try {
-            // 1. 拦截 Intent 放入 Parcelable 列表，将包含 SnsPublishLivePhotoItem 的 Extra 序列化为 byte[]
+        // ----- 5. 直通 Remux 转码（聊天 + 朋友圈） -----
+        if (resolvedRemux != null) {
+            remuxResultClassName = resolvedRemux.resultName.ifEmpty { null }
+            runCatching {
+                hook(resolvedRemux.chatMethod)
+                    .setPriority(PRIORITY_HIGHEST)
+                    .intercept { chain ->
+                        val args = chain.getArgs()
+                        val srcPath = args[0] as? String ?: ""
+                        val dstPath = args[1] as? String ?: ""
+                        val thumbPath = args.getOrNull(2) as? String ?: ""
+                        val copyOk = copyVideoFile(srcPath, dstPath)
+                        ensureThumbFile(srcPath, dstPath, thumbPath)
+                        val thumbLen = if (thumbPath.isNotEmpty()) File(thumbPath).length() else -1L
+                        log(Log.INFO, TAG, "chat remux: copyOk=$copyOk srcLen=${File(srcPath).length()} dstLen=${File(dstPath).length()} thumbLen=$thumbLen")
+                        newRemuxResult(loader, copyOk) ?: chain.proceed()
+                    }
+            }.onFailure { log(Log.ERROR, TAG, "chat remux hook failed", it) }
+
+            runCatching {
+                hook(resolvedRemux.snsMethod)
+                    .setPriority(PRIORITY_HIGHEST)
+                    .intercept { chain ->
+                        val provider = chain.getArgs()[0]
+                        var srcPath = ""
+                        var dstPath = ""
+                        var thumbPath = ""
+                        if (provider != null) {
+                            runCatching {
+                                val pCls = provider.javaClass
+                                srcPath = readStringField(pCls, provider, "A")
+                                dstPath = readStringField(pCls, provider, "B")
+                                thumbPath = readStringField(pCls, provider, "C")
+                            }
+                        }
+                        val copyOk = copyVideoFile(srcPath, dstPath)
+                        ensureThumbFile(srcPath, dstPath, thumbPath)
+                        val thumbLen = if (thumbPath.isNotEmpty()) File(thumbPath).length() else -1L
+                        log(Log.INFO, TAG, "sns remux: copyOk=$copyOk srcLen=${File(srcPath).length()} dstLen=${File(dstPath).length()} thumbLen=$thumbLen")
+                        newRemuxResult(loader, copyOk) ?: chain.proceed()
+                    }
+            }.onFailure { log(Log.ERROR, TAG, "sns remux hook failed", it) }
+        } else {
+            log(Log.WARN, TAG, "remux worker not found")
+        }
+
+        // ----- 6. Android 17 跨进程 Parcelable 脱敏传递（防止 system_server BadParcelableException） -----
+        runCatching {
             val intentCls = android.content.Intent::class.java
-            val putParcList = intentCls.getMethod("putParcelableArrayListExtra", String::class.java, java.util.ArrayList::class.java)
+            val putParcList = intentCls.getMethod(
+                "putParcelableArrayListExtra", String::class.java, java.util.ArrayList::class.java
+            )
             hook(putParcList)
                 .setPriority(PRIORITY_HIGHEST)
                 .intercept { chain ->
                     val key = chain.getArgs()[0] as? String ?: ""
                     val list = chain.getArgs()[1] as? java.util.ArrayList<*>
                     val intent = chain.getThisObject() as? android.content.Intent
-                    if (intent != null && list != null && list.isNotEmpty() && list[0]?.javaClass?.name?.contains("SnsPublishLivePhotoItem") == true) {
+                    if (intent != null && list != null && list.isNotEmpty() &&
+                        list[0]?.javaClass?.name?.contains("SnsPublishLivePhotoItem") == true
+                    ) {
                         try {
                             val parcel = android.os.Parcel.obtain()
                             parcel.writeList(list)
                             val bytes = parcel.marshall()
                             parcel.recycle()
                             intent.putExtra(PARCEL_BLOB_PREFIX + key, bytes)
-                            log(Log.INFO, TAG, "parcelable sanitized for intent: key=$key count=${list.size} bytes=${bytes.size}")
                             return@intercept intent
-                        } catch (t: Throwable) {
-                            log(Log.WARN, TAG, "parcelable sanitization failed, fallback normal", t)
-                        }
+                        } catch (_: Throwable) {}
                     }
                     chain.proceed()
                 }
 
-            // 2. 拦截 Intent 读取 Parcelable 列表，如果存在脱敏 byte[] 则用微信 classloader 反序列化还原
             val getParcList = intentCls.getMethod("getParcelableArrayListExtra", String::class.java)
             hook(getParcList)
                 .setPriority(PRIORITY_HIGHEST)
@@ -485,63 +452,84 @@ class LivePhotoUnlockHook : XposedModule() {
                                 val list = java.util.ArrayList<Any?>()
                                 parcel.readList(list, loader)
                                 parcel.recycle()
-                                log(Log.INFO, TAG, "parcelable restored from blob: key=$key count=${list.size}")
                                 return@intercept list
-                            } catch (t: Throwable) {
-                                log(Log.WARN, TAG, "parcelable restore failed from blob", t)
-                            }
+                            } catch (_: Throwable) {}
                         }
                     }
                     chain.proceed()
                 }
-            log(Log.INFO, TAG, "Android 17 Intent parcelable sanitizer hooked")
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "parcelable sanitizer hook setup failed", t)
         }
 
-        // ----- MMKV.initialize / mmkvWithID 钩子（补丁版 MMKV） -----
-        try {
+        // ----- 7. 仅在配置尚未完成时监听 MMKV.initialize（不 hook 高频 mmkvWithID，也不主动重调 initialize） -----
+        runCatching {
             val mmkvCls = Class.forName(MMKV_CLASS, false, loader)
-            for (m in mmkvCls.methods) {
-                if (m.name == "initialize" && java.lang.reflect.Modifier.isStatic(m.modifiers)) {
+            for (m in mmkvCls.declaredMethods) {
+                if (m.name == "initialize" && Modifier.isStatic(m.modifiers) &&
+                    m.parameterTypes.firstOrNull() == Context::class.java
+                ) {
                     hook(m).setPriority(PRIORITY_HIGHEST).intercept { chain ->
                         val r = chain.proceed()
-                        // 我们自己 mmkv() 里的 initialize 调用不触发写入（防递归）
-                        if (!sInMmkvInit && !allWritesDone()) {
+                        if (!allWritesDone()) {
                             try { attemptConfigWrites() } catch (_: Throwable) {}
                         }
                         r
                     }
                 }
             }
-            for (m in mmkvCls.methods) {
-                if (m.name == "mmkvWithID" && java.lang.reflect.Modifier.isStatic(m.modifiers)) {
-                    hook(m).setPriority(PRIORITY_HIGHEST).intercept { chain ->
-                        val r = chain.proceed()
-                        if (r != null) {
-                            val id = chain.getArgs().firstOrNull() as? String
-                            if (id != null) synchronized(sCachedMmkv) { sCachedMmkv[id] = r }
-                        }
-                        r
-                    }
-                }
-            }
-            log(Log.INFO, TAG, "MMKV initialize/mmkvWithID hooks registered")
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "MMKV hook setup failed (non-fatal)", t)
         }
+
+        // ----- 8. 新版聊天相册（LocalMediaPickerUI）实况模式兜底放行 -----
+        val pickerLiveHooked = runCatching {
+            val pickerCls = Class.forName(CLS_LOCAL_MEDIA_PICKER_UI, false, loader)
+            val onCreate = pickerCls.getDeclaredMethod("onCreate", android.os.Bundle::class.java)
+            hook(onCreate)
+                .setPriority(PRIORITY_HIGHEST)
+                .intercept { chain ->
+                    runCatching {
+                        val act = chain.getThisObject() as? android.app.Activity
+                        val intent = act?.intent
+                        if (intent != null) {
+                            val provider = intent.getStringExtra(EXTRA_PICKER_PROVIDER)
+                            if (provider == CLS_CHATTING_PICKER_PROVIDER) {
+                                val curMode = intent.getStringExtra(EXTRA_PICKER_LIVE_MODE)
+                                if (curMode != "ENABLED_AUTO") {
+                                    intent.putExtra(EXTRA_PICKER_LIVE_MODE, "ENABLED_AUTO")
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            true
+        }.getOrDefault(false)
+
+        // ----- 9. Pixel 视频兼容 + 缩略图实况角标 + 实况图单次自动播放 -----
+        val pixelStatus = runCatching { PixelVideoHelper.registerHooks(this, loader) }
+            .getOrElse { "pixelErr=${it.javaClass.simpleName}" }
+
+        val badgeStatus = runCatching { TimelineLiveBadge.registerHooks(this, loader) }
+            .getOrElse { "timelineBadge=err" }
+        val autoPlayStatus = runCatching { LivePhotoAutoPlay.registerHooks(this, loader) }
+            .getOrElse { "autoPlay=err" }
+
+        log(
+            Log.INFO, TAG,
+            "ready v2.16.1: wrapper=${wpb?.name}, gate=${resolvedGate?.gateClass?.name}, " +
+                "remux=${resolvedRemux?.workerClass?.name}.${resolvedRemux?.chatMethod?.name}/${resolvedRemux?.snsMethod?.name}->${resolvedRemux?.resultName}, " +
+                "pickerLive=$pickerLiveHooked, $pixelStatus, $badgeStatus, $autoPlayStatus"
+        )
     }
 
     // ==================== 核心实例注入 ====================
 
-    /** 反射创建 LivePhotoCore 并写入 wp.b.b（消除 null 短路） */
     private fun installCoreInstance(wpb: Class<*>, loader: ClassLoader): Boolean {
         return try {
-            val core = Class.forName(CLS_CORE, false, loader)
-                .getDeclaredConstructor().newInstance()
             val f = findCoreField(wpb) ?: return false
             f.isAccessible = true
-            f.set(null, core)
+            if (f.get(null) == null) {
+                val core = Class.forName(CLS_CORE, false, loader).getDeclaredConstructor().newInstance()
+                f.set(null, core)
+            }
             true
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "installCoreInstance failed", t)
@@ -549,11 +537,10 @@ class LivePhotoUnlockHook : XposedModule() {
         }
     }
 
-    /** 静态布尔字段按类型找（wrapper 的「是否支持」开关），不依赖字段名 */
-    private fun setStaticBool(wpb: Class<*>, @Suppress("UNUSED_PARAMETER") name: String, value: Boolean): Boolean {
+    private fun setStaticBool(wpb: Class<*>, value: Boolean): Boolean {
         return try {
             val f = wpb.declaredFields.firstOrNull {
-                java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaPrimitiveType
+                Modifier.isStatic(it.modifiers) && it.type == Boolean::class.javaPrimitiveType
             } ?: return false
             f.isAccessible = true
             f.setBoolean(null, value)
@@ -564,15 +551,32 @@ class LivePhotoUnlockHook : XposedModule() {
         }
     }
 
-    // ==================== 实况识别与视频提取 ====================
+    // ==================== 实况识别与流式视频提取 ====================
 
-    /** 批量解析 MediaStore 图片路径并做运动照片检测 */
+    /** 批量解析 MediaStore 图片路径并做运动照片检测（带内存 LRU 缓存与并发扫描） */
     private fun detectLivePhotos(ids: List<Long>): HashMap<Long, Boolean> {
-        val out = HashMap<Long, Boolean>()
+        val out = HashMap<Long, Boolean>(ids.size * 2)
         val app = hostApp() ?: return out
         val idToPath = resolveImagePaths(app, ids)
-        for ((id, path) in idToPath) {
-            out[id] = isMotionPhotoFile(path)
+        if (idToPath.size < 8) {
+            for ((id, path) in idToPath) {
+                out[id] = LivePhotoMedia.isMotionPhotoFile(path)
+            }
+            return out
+        }
+        val entries = idToPath.entries.toList()
+        val tasks = entries.map { (id, path) ->
+            Callable { id to LivePhotoMedia.isMotionPhotoFile(path) }
+        }
+        try {
+            for (future in scanExecutor.invokeAll(tasks)) {
+                val (id, live) = future.get()
+                out[id] = live
+            }
+        } catch (_: Throwable) {
+            for ((id, path) in entries) {
+                if (!out.containsKey(id)) out[id] = LivePhotoMedia.isMotionPhotoFile(path)
+            }
         }
         return out
     }
@@ -612,71 +616,62 @@ class LivePhotoUnlockHook : XposedModule() {
         return result
     }
 
-    /** 运动照片检测：文件尾部窗口内寻找 MP4 ftyp box 头 */
-    private fun isMotionPhotoFile(path: String): Boolean {
-        return try {
-            val f = File(path)
-            if (!f.isFile || f.length() < 64L) return false
-            val len = f.length()
-            val tailLen = if (len > TAIL_WINDOW) TAIL_WINDOW else len.toInt()
-            val buf = ByteArray(tailLen)
-            RandomAccessFile(f, "r").use { raf ->
-                raf.seek(len - tailLen)
-                raf.readFully(buf)
-            }
-            findFtyp(buf) >= 0
-        } catch (t: Throwable) {
-            log(Log.WARN, TAG, "isMotionPhotoFile($path) error", t)
-            false
-        }
-    }
-
-    /**
-     * 从 mediaId 对应的图片中提取内嵌 MP4 写到 savePath，
-     * 返回微信期望的 JSON；无法完成返回 null。
-     */
+    /** 流式提取内嵌 MP4 写到 savePath，返回微信约定 JSON */
     private fun tryExtractVideo(mediaId: Long, savePath: String): String? {
         if (savePath.isEmpty()) return null
         val app = hostApp() ?: return null
         val srcPath = resolveImagePaths(app, listOf(mediaId))[mediaId] ?: return null
         return try {
             val src = File(srcPath)
-            val data = src.readBytes()
-            val off = findFtyp(data)
-            if (off < 0) return null
+            val off = LivePhotoMedia.findVideoOffset(src)
+            if (off <= 0L) return null
+            val videoLen = src.length() - off
+            if (videoLen <= 0L) return null
             val dst = File(savePath)
-            dst.parentFile?.mkdirs()
-            java.io.FileOutputStream(dst).use { fos ->
-                fos.write(data, off, data.size - off)
-            }
+            val copied = LivePhotoMedia.streamCopyRange(src, off, videoLen, dst)
+            if (copied <= 0L) return null
             synchronized(sVideoSource) { sVideoSource[dst.absolutePath] = srcPath }
-            val durationMs = parseMvhdDurationMs(data, off)
-            val (w, h) = parseTkhdSize(data, off)
-            val durField = if (durationMs > 0L) ",\"videoDuration\":$durationMs" else ""
-            val sizeField = if (w > 0 && h > 0) ",\"videoWidth\":$w,\"videoHeight\":$h" else ""
-            val json =
-                "{\"errorCode\":0,\"videoPath\":\"${dst.absolutePath.replace("\\", "\\\\")}\"," +
-                    "\"videoSize\":${data.size - off}$durField$sizeField,\"coverTimeStampMs\":0}"
-            json
+            val meta = LivePhotoMedia.parseVideoMeta(dst)
+            val durField = if (meta.durationMs > 0L) ",\"videoDuration\":${meta.durationMs}" else ""
+            val sizeField = if (meta.width > 0 && meta.height > 0) {
+                ",\"videoWidth\":${meta.width},\"videoHeight\":${meta.height}"
+            } else ""
+            "{\"errorCode\":0,\"videoPath\":\"${dst.absolutePath.replace("\\", "\\\\")}\"," +
+                "\"videoSize\":$copied$durField$sizeField,\"coverTimeStampMs\":0}"
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "tryExtractVideo($srcPath) failed", t)
             null
         }
     }
 
-    // ==================== 导出：合成动态 JPEG ====================
+    // ==================== 导出与转码辅助 ====================
 
     /** videoFilePath -> 源图片路径（提取时记录，供导出与转码阶段回查） */
     private val sVideoSource = HashMap<String, String>()
 
-    /** 构造 remux 结果对象（(ZI) 构造器）：优先用 dex 探测到的结果类，回退已知名单 */
-    private fun newRemuxResult(loader: ClassLoader, ok: Boolean): Any? {
-        val names = arrayOfNulls<String>(3).also {
-            it[0] = runCatching { DexProbe.findRemux(appApkPath())?.result }.getOrNull()
-            it[1] = "re0.e"; it[2] = "ad0.e"
+    private fun copyVideoFile(srcPath: String, dstPath: String): Boolean {
+        if (srcPath.isEmpty() || dstPath.isEmpty()) return false
+        return try {
+            val src = File(srcPath)
+            if (!src.isFile || src.length() <= 0L) return false
+            val dst = File(dstPath)
+            LivePhotoMedia.streamCopyRange(src, 0L, src.length(), dst) > 0L
+        } catch (t: Throwable) {
+            log(Log.ERROR, TAG, "remux copy failed", t)
+            false
         }
-        for (n in names) {
-            if (n.isNullOrEmpty()) continue
+    }
+
+    private fun readStringField(cls: Class<*>, obj: Any, name: String): String {
+        return runCatching { cls.getField(name).get(obj) as? String }.getOrNull()
+            ?: runCatching { cls.getDeclaredField(name).apply { isAccessible = true }.get(obj) as? String }.getOrNull()
+            ?: ""
+    }
+
+    /** 构造 remux 结果对象（(ZI) 构造器）：直接使用启动时缓存的类名，不再扫 APK */
+    private fun newRemuxResult(loader: ClassLoader, ok: Boolean): Any? {
+        val candidates = listOfNotNull(remuxResultClassName, "ih0.e", "nf0.e", "re0.e", "ad0.e").distinct()
+        for (n in candidates) {
             try {
                 val ctor = Class.forName(n, false, loader).getDeclaredConstructor(
                     Boolean::class.javaPrimitiveType,
@@ -689,69 +684,131 @@ class LivePhotoUnlockHook : XposedModule() {
         return null
     }
 
-    /** 微信 APK 路径（供 DexProbe 扫描；探测失败不影响主流程） */
     private fun appApkPath(): String = sAppContext?.applicationInfo?.sourceDir ?: ""
 
-    /** 确保转码产物的封面缩略图存在（若不存在则从源图生成/复制，满足微信 UploadManager 的存在性校验） */
-    private fun ensureThumbFile(srcVideoPath: String, thumbPath: String) {
+    /**
+     * 确保转码产物的封面缩略图存在（满足微信 UploadManager / CDN field_thumbpath 校验）：
+     *  1. 优先从 sVideoSource 源图提取并压缩为适中尺寸纯 JPEG；
+     *  2. 其次扫描源视频/缩略图同目录下的任意 JPEG 文件（兼容朋友圈草稿目录无 .jpg 后缀的
+     *     pre_temp_sns_live_photo<md5> 封面文件）；
+     *  3. 最终兜底：用 MediaMetadataRetriever 从视频第 0 帧直接解码生成 JPEG 缩略图。
+     */
+    private fun ensureThumbFile(srcVideoPath: String, dstVideoPath: String, thumbPath: String) {
         if (thumbPath.isEmpty()) return
         val dst = File(thumbPath)
         if (dst.isFile && dst.length() > 0L) return
         dst.parentFile?.mkdirs()
-        // 1. 从 sVideoSource 反查原始图片提取首部纯 JPEG
+
+        // 1. 从 sVideoSource 反查源图
         val srcImg = synchronized(sVideoSource) { sVideoSource[srcVideoPath] }
         if (!srcImg.isNullOrEmpty()) {
             val f = File(srcImg)
-            if (f.isFile && f.length() > 0L) {
-                try {
-                    val data = f.readBytes()
-                    val ftypOff = findFtyp(data)
-                    val jpegLen = if (ftypOff > 0) ftypOff else data.size
-                    java.io.FileOutputStream(dst).use { it.write(data, 0, jpegLen) }
-                    log(Log.INFO, TAG, "thumb generated from srcImg: ${jpegLen}B -> $thumbPath")
-                    return
-                } catch (t: Throwable) {
-                    log(Log.WARN, TAG, "ensureThumbFile failed from $srcImg", t)
+            if (writeJpegThumbFromFile(f, dst)) return
+        }
+
+        // 2. 扫描同目录任意 JPEG 魔数文件（不限扩展名，覆盖朋友圈无后缀草稿图）
+        val skipPaths = setOf(srcVideoPath, dstVideoPath, thumbPath)
+        val dirs = listOfNotNull(File(srcVideoPath).parentFile, dst.parentFile).distinctBy { it.absolutePath }
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            val cand = dir.listFiles()
+                ?.filter { f ->
+                    f.isFile && f.length() > 64L &&
+                        f.absolutePath !in skipPaths &&
+                        LivePhotoMedia.isJpegFile(f)
                 }
-            }
+                ?.sortedWith(
+                    compareByDescending<File> { it.name.startsWith("pre_temp_sns_live_photo") && !it.name.contains("remux") && !it.name.contains("parse") }
+                        .thenByDescending { it.lastModified() }
+                )
+                ?.firstOrNull()
+            if (cand != null && writeJpegThumbFromFile(cand, dst)) return
         }
-        // 2. 兜底：在源视频同目录下找任意 jpg 作为封面
-        val dir = File(srcVideoPath).parentFile
-        if (dir != null && dir.isDirectory) {
-            val jpg = dir.listFiles { _, name -> name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) }
-                ?.sortedByDescending { it.lastModified() }?.firstOrNull()
-            if (jpg != null && jpg.isFile && jpg.length() > 0L) {
-                try {
-                    jpg.copyTo(dst, overwrite = true)
-                    log(Log.INFO, TAG, "thumb copied from sibling: ${jpg.length()}B -> $thumbPath")
-                    return
-                } catch (_: Throwable) {}
-            }
-        }
+
+        // 3. 终极兜底：直接从视频抽首帧生成缩略图
+        val videoForFrame = srcVideoPath.takeIf { it.isNotEmpty() && File(it).isFile }
+            ?: dstVideoPath.takeIf { it.isNotEmpty() && File(it).isFile }
+            ?: return
+        extractVideoFrameThumb(videoForFrame, dst)
     }
 
-    private fun readJpegFile(f: File): ByteArray? {
-        return try {
-            if (!f.isFile || f.length() < 4L) return null
-            val b = f.readBytes()
-            if (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte()) b else null
+    /** 将 JPEG（可能内嵌 MP4）输出为尺寸受控（≤960px）的纯 JPEG 缩略图，避免超过 CDN 缩略图体积限制 */
+    private fun writeJpegThumbFromFile(src: File, dst: File): Boolean {
+        if (!src.isFile || src.length() < 64L) return false
+        val off = LivePhotoMedia.findVideoOffset(src)
+        val jpegLen = if (off > 0L) off else src.length()
+        if (jpegLen <= 256 * 1024L) {
+            return LivePhotoMedia.streamCopyRange(src, 0L, jpegLen, dst) > 0L
+        }
+        // 大图缩放到最长边 ≤ 960px 再以 JPEG 85 质量输出，失败再退回流式原样截取
+        val resized = try {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(src.absolutePath, opts)
+            val maxDim = maxOf(opts.outWidth, opts.outHeight)
+            if (maxDim > 0) {
+                var sample = 1
+                while (maxDim / (sample * 2) >= 720) sample *= 2
+                val decOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = android.graphics.BitmapFactory.decodeFile(src.absolutePath, decOpts)
+                if (bmp != null) {
+                    try {
+                        saveBitmapAsThumb(bmp, dst)
+                    } finally {
+                        bmp.recycle()
+                    }
+                } else false
+            } else false
         } catch (_: Throwable) {
-            null
+            false
+        }
+        if (resized) return true
+        return LivePhotoMedia.streamCopyRange(src, 0L, jpegLen, dst) > 0L
+    }
+
+    private fun extractVideoFrameThumb(videoPath: String, dst: File): Boolean {
+        val mmr = android.media.MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(videoPath)
+            val frame = mmr.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: mmr.getFrameAtTime()
+                ?: return false
+            try {
+                saveBitmapAsThumb(frame, dst)
+            } finally {
+                frame.recycle()
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { mmr.release() } catch (_: Throwable) {}
         }
     }
 
-    private fun findEmbeddedVideoIn(b: ByteArray): ByteArray? {
-        val off = findFtyp(b)
-        return if (off >= 0) b.copyOfRange(off, b.size) else null
+    private fun saveBitmapAsThumb(bmp: android.graphics.Bitmap, dst: File): Boolean {
+        val maxEdge = 960
+        val w = bmp.width
+        val h = bmp.height
+        val target = if (w > maxEdge || h > maxEdge) {
+            val scale = maxEdge.toFloat() / maxOf(w, h).toFloat()
+            android.graphics.Bitmap.createScaledBitmap(
+                bmp,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bmp
+        return try {
+            dst.parentFile?.mkdirs()
+            java.io.FileOutputStream(dst).use { fos ->
+                target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, fos)
+            }
+            dst.isFile && dst.length() > 0L
+        } finally {
+            if (target !== bmp) target.recycle()
+        }
     }
 
-    /**
-     * exportLivePhoto(json) 真实实现。
-     * json 字段：{videoPath: 独立视频路径, coverPath: 封面输出, exportPath: 合成动态JPEG输出,
-     *            coverTimeStampMs}
-     * 行为：image(JPEG) + video(MP4) 直接拼接成动态照片格式写入 exportPath；
-     *      封面写 coverPath；确保 videoPath 存在。成功返回 true。
-     */
+    /** exportLivePhoto(json) 流式实现：纯 JPEG 封面 + MP4 拼接写入 exportPath */
     private fun tryExportLivePhoto(json: String): Boolean {
         if (json.isBlank()) return false
         return try {
@@ -759,60 +816,51 @@ class LivePhotoUnlockHook : XposedModule() {
             val videoPath = obj.optString("videoPath")
             val coverPath = obj.optString("coverPath")
             val exportPath = obj.optString("exportPath")
-            if (exportPath.isEmpty()) {
-                log(Log.WARN, TAG, "export: no exportPath in json")
-                return false
-            }
+            if (exportPath.isEmpty()) return false
 
-            // ---- 收集视频字节 ----
-            var videoBytes: ByteArray? = null
-            if (videoPath.isNotEmpty()) {
-                val vf = File(videoPath)
-                if (vf.isFile && vf.length() > 64L) videoBytes = vf.readBytes()
-            }
-
-            // ---- 收集图像字节 ----
-            var imageBytes: ByteArray? = null
-            imageBytes = readJpegFile(File(coverPath))
-            if (imageBytes == null && videoPath.isNotEmpty()) {
-                synchronized(sVideoSource) { imageBytes = readJpegFile(File(sVideoSource[videoPath])) }
-            }
-            if (imageBytes == null && !coverPath.isNullOrEmpty()) {
-                // 封面路径同目录找同名/任意 jpg 兜底
-                val dir = File(coverPath).parentFile
-                if (dir != null && dir.isDirectory) {
-                    val cand = dir.listFiles { _, name -> name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) }
-                        ?.sortedByDescending { it.lastModified() }?.firstOrNull()
-                    if (cand != null) imageBytes = readJpegFile(cand)
+            var imgFile: File? = coverPath.takeIf { it.isNotEmpty() }?.let { File(it) }
+                ?.takeIf { LivePhotoMedia.isJpegFile(it) }
+            if (imgFile == null && videoPath.isNotEmpty()) {
+                val srcImg = synchronized(sVideoSource) { sVideoSource[videoPath] }
+                if (!srcImg.isNullOrEmpty()) {
+                    imgFile = File(srcImg).takeIf { LivePhotoMedia.isJpegFile(it) }
                 }
             }
-
-            // ---- 图像里若已内嵌视频而视频缺失，可反向提取 ----
-            if (videoBytes == null && imageBytes != null) {
-                videoBytes = findEmbeddedVideoIn(imageBytes)
+            if (imgFile == null && coverPath.isNotEmpty()) {
+                val dir = File(coverPath).parentFile
+                if (dir != null && dir.isDirectory) {
+                    imgFile = dir.listFiles { _, name -> name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) }
+                        ?.maxByOrNull { it.lastModified() }
+                        ?.takeIf { LivePhotoMedia.isJpegFile(it) }
+                }
             }
-            val vb = videoBytes
-            val ib = imageBytes
-            if (vb == null || ib == null) {
-                log(Log.WARN, TAG, "export: missing pieces (img=${ib?.size}, video=${vb?.size})")
-                return false
-            }
+            val resolvedImg = imgFile ?: return false
+            val embeddedOff = LivePhotoMedia.findVideoOffset(resolvedImg)
+            val pureImgLen = if (embeddedOff > 0L) embeddedOff else resolvedImg.length()
 
-            // ---- 输出 ----
-            File(exportPath).parentFile?.mkdirs()
-            java.io.FileOutputStream(File(exportPath)).use { it.write(ib + vb) }
+            var videoFile: File? = videoPath.takeIf { it.isNotEmpty() }?.let { File(it) }
+                ?.takeIf { it.isFile && it.length() > 64L }
+            var videoOffset = 0L
+            if (videoFile == null && embeddedOff > 0L) {
+                videoFile = resolvedImg
+                videoOffset = embeddedOff
+            }
+            val resolvedVideo = videoFile ?: return false
+
+            val ok = LivePhotoMedia.streamConcat(resolvedImg, pureImgLen, resolvedVideo, videoOffset, File(exportPath))
+            if (!ok) return false
+
             if (coverPath.isNotEmpty()) {
                 val cf = File(coverPath)
-                cf.parentFile?.mkdirs()
-                if (!cf.isFile) java.io.FileOutputStream(cf).use { it.write(ib) }
+                if (!cf.isFile) LivePhotoMedia.streamCopyRange(resolvedImg, 0L, pureImgLen, cf)
             }
-            if (videoPath.isNotEmpty() && !File(videoPath).isFile) {
-                java.io.FileOutputStream(File(videoPath)).use { it.write(vb) }
+            if (videoPath.isNotEmpty()) {
+                val vf = File(videoPath)
+                if (!vf.isFile) {
+                    val vLen = resolvedVideo.length() - videoOffset
+                    if (vLen > 0L) LivePhotoMedia.streamCopyRange(resolvedVideo, videoOffset, vLen, vf)
+                }
             }
-            log(
-                Log.INFO, TAG,
-                "export ok: img=${ib.size}B video=${vb.size}B -> $exportPath"
-            )
             true
         } catch (t: Throwable) {
             log(Log.ERROR, TAG, "tryExportLivePhoto failed", t)
@@ -820,150 +868,65 @@ class LivePhotoUnlockHook : XposedModule() {
         }
     }
 
-    /** 在视频数据里找 mvhd 解析时长毫秒（全范围扫描 + box 大小合法性校验）；失败返回 0 */
-    private fun parseMvhdDurationMs(data: ByteArray, from: Int): Long {
-        return try {
-            var i = from
-            val end = data.size - 4
-            while (i < end) {
-                if (data[i] == 'm'.code.toByte() && data[i + 1] == 'v'.code.toByte() &&
-                    data[i + 2] == 'h'.code.toByte() && data[i + 3] == 'd'.code.toByte()
-                ) {
-                    // mvhd 前面 4 字节是自身 box size（典型 100~152）
-                    val boxSize = readI32(data, i - 4)
-                    if (boxSize in 80..4096) {
-                        val p = i + 4 // version byte
-                        val dur = if (data[p].toInt() == 1) {
-                            // v1: creation(8) modification(8) timescale(4)@p+20 duration(8)@p+24
-                            val ts = readI32(data, p + 20)
-                            val du = readI64(data, p + 24)
-                            if (ts > 0) du * 1000 / ts else 0L
-                        } else {
-                            // v0: creation(4) modification(4) timescale(4)@p+12 duration(4)@p+16
-                            val ts = readI32(data, p + 12)
-                            val du = readI32(data, p + 16).toLong() and 0xFFFFFFFFL
-                            if (ts > 0) du * 1000 / ts else 0L
-                        }
-                        if (dur > 0) return dur
-                    }
-                }
-                i++
-            }
-            0L
-        } catch (_: Throwable) {
-            0L
-        }
-    }
-
-    private fun readI32(b: ByteArray, o: Int): Int =
-        ((b[o].toInt() and 0xFF) shl 24) or ((b[o + 1].toInt() and 0xFF) shl 16) or
-            ((b[o + 2].toInt() and 0xFF) shl 8) or (b[o + 3].toInt() and 0xFF)
-
-    private fun readI64(b: ByteArray, o: Int): Long {
-        var v = 0L
-        for (k in 0 until 8) v = (v shl 8) or (b[o + k].toLong() and 0xFF)
-        return v
-    }
-
-    /** 反向扫描 ftyp box 头（[size:4]['f','t','y','p']），返回起始偏移或 -1 */
-    private fun findFtyp(buf: ByteArray): Int {
-        var i = buf.size - 8
-        while (i >= 0) {
-            if (buf[i + 4] == 'f'.code.toByte() && buf[i + 5] == 't'.code.toByte() &&
-                buf[i + 6] == 'y'.code.toByte() && buf[i + 7] == 'p'.code.toByte()
-            ) {
-                val sz = readI32(buf, i)
-                if (sz >= 8 && sz < 200_000_000) return i
-            }
-            i--
-        }
-        return -1
-    }
-
-    /** 在视频数据里找 tkhd box 解析宽高（16.16 定点数→整数）；失败返回 (0,0) */
-    private fun parseTkhdSize(data: ByteArray, from: Int): Pair<Int, Int> {
-        return try {
-            var i = from
-            val end = data.size - 4
-            while (i < end) {
-                if (data[i] == 't'.code.toByte() && data[i + 1] == 'k'.code.toByte() &&
-                    data[i + 2] == 'h'.code.toByte() && data[i + 3] == 'd'.code.toByte()
-                ) {
-                    val boxSize = readI32(data, i - 4)
-                    if (boxSize in 80..4096) {
-                        val p = i + 4 // version 字节
-                        val off = if (data[p].toInt() == 1) 88 else 76
-                        val w = ((readI32(data, p + off).toLong() and 0xFFFFFFFFL) ushr 16).toInt()
-                        val h = ((readI32(data, p + off + 4).toLong() and 0xFFFFFFFFL) ushr 16).toInt()
-                        if (w in 2..19200 && h in 2..19200) return Pair(w, h)
-                    }
-                }
-                i++
-            }
-            0 to 0
-        } catch (_: Throwable) {
-            0 to 0
-        }
-    }
-
-    // ==================== 配置写入（持久收敛：读回校验 + 多触发点） ====================
+    // ==================== 配置写入（绝不重调 MMKV.initialize，等微信就绪后安全写入） ====================
 
     private val sWriteLock = Any()
-    /** 微信已打开的 MMKV 实例缓存（hook mmkvWithID 截获，避免补丁下直接调失败） */
-    private val sCachedMmkv = HashMap<String, Any>()
-    private var sAppContext: android.content.Context? = null
-    private var sPreviewDone = false
-    private var sSendDone = false
-    private var sExptDone = false
-    private var sStage2Done = false
-    private var sAttemptCount = 0
+    private var sAppContext: Context? = null
+    @Volatile private var sPreviewDone = false
+    @Volatile private var sSendDone = false
+    @Volatile private var sExptDone = false
+    @Volatile private var sStage2Done = false
     private var sLastAttemptMs = 0L
 
     private fun allWritesDone(): Boolean =
         sPreviewDone && sSendDone && sExptDone && sStage2Done
 
-    /** 延迟重试（0/8s/20s），每次间隔至少 5s（防 onResume 触发刷爆） */
     private fun scheduleConfigWrites() {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        val delays = longArrayOf(0L, 8_000L, 20_000L)
+        val delays = longArrayOf(0L, 5_000L, 15_000L)
         for (d in delays) {
             handler.postDelayed({ runAttempt() }, d)
         }
     }
 
     private fun runAttempt() {
+        if (allWritesDone()) return
         val now = System.currentTimeMillis()
         synchronized(sWriteLock) {
-            if (now - sLastAttemptMs < 5_000L) return // 防重入
+            if (now - sLastAttemptMs < 3_000L) return
             sLastAttemptMs = now
-            sAttemptCount++
         }
         try {
             attemptConfigWrites()
         } catch (t: Throwable) {
-            log(Log.WARN, TAG, "config write attempt #$sAttemptCount failed", t)
+            log(Log.WARN, TAG, "config write attempt failed", t)
         }
     }
 
     private fun attemptConfigWrites() {
         val ctx = sAppContext ?: return
         synchronized(sWriteLock) {
-            var dirty = false
-            val mkv = if (!sPreviewDone || !sSendDone) mmkv(MMKV_REPAIRER) else null
+            if (allWritesDone()) return
 
-            // ---- 批量写入所有实况相关 Repairer 配置 ----
-            for (key in ALL_REPAIRER_KEYS) {
-                // Hevc_Soft_Encode 置 0（禁用软编，走硬件硬编通道）
-                val targetVal = if (key == "RepairerConfig_Chatting_C2C_Live_Hevc_Soft_Encode") 0 else 1
-                if (mkv != null && mmkvGetInt(mkv, key, -1) != targetVal) {
-                    mmkvPutInt(mkv, key, targetVal); mmkvSync(mkv)
-                    dirty = true
-                    log(Log.INFO, TAG, "Repairer written: $key=$targetVal")
+            // 1. Repairer 配置（只有拿到有效 MMKV 实例才标记完成）
+            if (!sPreviewDone || !sSendDone) {
+                val mkv = mmkv(MMKV_REPAIRER)
+                if (mkv != null) {
+                    var changed = false
+                    for (key in ALL_REPAIRER_KEYS) {
+                        val targetVal = if (key == "RepairerConfig_Chatting_C2C_Live_Hevc_Soft_Encode") 0 else 1
+                        if (mmkvGetInt(mkv, key, -1) != targetVal) {
+                            mmkvPutInt(mkv, key, targetVal)
+                            changed = true
+                        }
+                    }
+                    if (changed) mmkvSync(mkv)
+                    sPreviewDone = true
+                    sSendDone = true
                 }
             }
-            sPreviewDone = true
-            sSendDone = true
-            // ---- 云控 expt 发送开关 ----
+
+            // 2. 云控 expt 发送开关
             if (!sExptDone) {
                 val uin = ctx.getSharedPreferences(SP_SYSTEM_CONFIG, Application.MODE_PRIVATE)
                     .getInt(KEY_UIN, 0)
@@ -971,41 +934,31 @@ class LivePhotoUnlockHook : XposedModule() {
                     val keyMkv = mmkv("${uin}_WxExptAppKeyMmkv")
                     val idMkv = mmkv("${uin}_WxExptAppIdMmkv")
                     if (keyMkv != null && idMkv != null) {
-                        mmkvPutInt(keyMkv, KEY_EXPT_SEND, EXPT_ID_SEND)
-                        mmkvPutString(idMkv, EXPT_ID_SEND.toString(), exptJson(EXPT_ID_SEND, KEY_EXPT_SEND))
-                        mmkvSync(keyMkv); mmkvSync(idMkv)
+                        if (mmkvGetInt(keyMkv, KEY_EXPT_SEND, 0) != EXPT_ID_SEND) {
+                            mmkvPutInt(keyMkv, KEY_EXPT_SEND, EXPT_ID_SEND)
+                            mmkvPutString(idMkv, EXPT_ID_SEND.toString(), exptJson(EXPT_ID_SEND, KEY_EXPT_SEND))
+                            mmkvSync(keyMkv); mmkvSync(idMkv)
+                        }
                         if (mmkvGetInt(keyMkv, KEY_EXPT_SEND, 0) == EXPT_ID_SEND) {
-                            sExptDone = true; dirty = true
-                            log(Log.INFO, TAG, "expt written+verified: $KEY_EXPT_SEND")
+                            sExptDone = true
                         }
                     }
                 }
             }
-            // ---- 阶段二检测（配置就绪后执行一次）----
+
+            // 3. 阶段二检测（配置就绪后执行一次）
             if (!sStage2Done && sPreviewDone && sExptDone) {
                 sStage2Done = true
                 handleStage2(ctx)
             }
-            if (!allWritesDone()) {
-                log(
-                    Log.INFO, TAG,
-                    "config pending: preview=$sPreviewDone send=$sSendDone expt=$sExptDone stage2=$sStage2Done"
-                )
-            } else if (dirty) {
-                log(Log.INFO, TAG, "all config writes verified ✓")
-            }
         }
     }
 
-    private fun handleStage2(context: android.content.Context) {
+    private fun handleStage2(context: Context) {
         val sp = context.getSharedPreferences(SP_TINKER_SHARE, Application.MODE_PRIVATE)
         val installInfo = sp.getString(KEY_BOOTS_INSTALL, "")
         val hasPatch = !installInfo.isNullOrEmpty()
         nativePatchMode = hasPatch
-        log(
-            Log.INFO, TAG,
-            "stage-2 check: tinker-boots-install-info=$installInfo, nativePatchMode=$hasPatch"
-        )
         if (!hasPatch) return
 
         val uin = context.getSharedPreferences(SP_SYSTEM_CONFIG, Application.MODE_PRIVATE)
@@ -1013,8 +966,7 @@ class LivePhotoUnlockHook : XposedModule() {
         if (uin == 0) return
 
         val keyMkv = mmkv("${uin}_WxExptAppKeyMmkv") ?: return
-        val already = mmkvGetInt(keyMkv, KEY_WRITTEN_MARK, 0)
-        if (already != 0) return
+        if (mmkvGetInt(keyMkv, KEY_WRITTEN_MARK, 0) != 0) return
         mmkvPutInt(keyMkv, KEY_G6, EXPT_ID_G6)
         mmkvPutInt(keyMkv, KEY_WRITTEN_MARK, 1)
         val idMkv = mmkv("${uin}_WxExptAppIdMmkv") ?: return
@@ -1022,37 +974,24 @@ class LivePhotoUnlockHook : XposedModule() {
         mmkvSync(keyMkv)
         mmkvSync(idMkv)
 
-        log(Log.INFO, TAG, "stage-2: G6 written (uin=$uin), killing WeChat")
+        log(Log.INFO, TAG, "stage-2: G6 written, restarting WeChat")
         Process.killProcess(Process.myPid())
     }
 
-    // ==================== 反射 MMKV 工具 ====================
-
-    /** 正在我们的 mmkv() 里调 initialize（防止 initialize hook 里的 attemptConfigWrites 递归） */
-    @Volatile
-    private var sInMmkvInit = false
+    // ==================== 反射 MMKV 工具（安全模式：绝不重调 initialize） ====================
 
     private fun mmkv(mmapId: String): Any? {
-        // 优先用微信已打开的实例缓存（hook 截获）
-        synchronized(sCachedMmkv) {
-            sCachedMmkv[mmapId]?.let { return it }
-        }
-        // 缓存没有 → 用最终 classloader 解析，先 initialize（幂等）再 mmkvWithID
         val ctx = sAppContext ?: return null
         return try {
             val mmkvCls = Class.forName(MMKV_CLASS, false, ctx.classLoader)
-            if (!sInMmkvInit) {
-                sInMmkvInit = true
-                try {
-                    mmkvCls.getMethod("initialize", android.content.Context::class.java)
-                        .invoke(null, ctx)
-                } catch (ie: Throwable) {
-                    log(Log.WARN, TAG, "MMKV.initialize failed: ${ie.cause ?: ie}")
-                } finally {
-                    sInMmkvInit = false
-                }
-            }
-            mmkvCls.getMethod("mmkvWithID", String::class.java).invoke(null, mmapId)
+            // 必须等待微信自身完成 MMKV.initialize（否则重调会清空微信自定义日志回调导致 native 崩溃死锁）
+            val rootDir = runCatching { mmkvCls.getMethod("getRootDir").invoke(null) as? String }.getOrNull()
+            if (rootDir.isNullOrEmpty()) return null
+            // 与微信 p4 保持一致，优先使用 MULTI_PROCESS_MODE (2)
+            runCatching {
+                mmkvCls.getMethod("mmkvWithID", String::class.java, Int::class.javaPrimitiveType)
+                    .invoke(null, mmapId, MMKV_MULTI_PROCESS_MODE)
+            }.getOrNull() ?: mmkvCls.getMethod("mmkvWithID", String::class.java).invoke(null, mmapId)
         } catch (t: Throwable) {
             val cause = (t as? java.lang.reflect.InvocationTargetException)?.cause ?: t
             log(Log.ERROR, TAG, "mmkvWithID failed: $mmapId (${cause.javaClass.simpleName}: ${cause.message})")
@@ -1082,7 +1021,7 @@ class LivePhotoUnlockHook : XposedModule() {
         return try {
             mkv.javaClass.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
                 .invoke(mkv, key, def) as? Int ?: def
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             def
         }
     }
@@ -1090,9 +1029,7 @@ class LivePhotoUnlockHook : XposedModule() {
     private fun mmkvSync(mkv: Any) {
         try {
             mkv.javaClass.getMethod("sync").invoke(mkv)
-        } catch (t: Throwable) {
-            log(Log.ERROR, TAG, "mmkv sync failed", t)
-        }
+        } catch (_: Throwable) {}
     }
 
     // ==================== 工具 ====================
@@ -1101,16 +1038,9 @@ class LivePhotoUnlockHook : XposedModule() {
         return try {
             Class.forName("android.app.ActivityThread")
                 .getMethod("currentApplication").invoke(null) as? Application
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
             null
         }
-    }
-
-    /** hook 参数安全转字符串 */
-    private fun argsString(args: Any?): String = when (args) {
-        is Array<*> -> args.joinToString(", ")
-        is Collection<*> -> args.joinToString(", ")
-        else -> args.toString()
     }
 
     private fun isMainProcess(): Boolean {
@@ -1127,14 +1057,36 @@ class LivePhotoUnlockHook : XposedModule() {
         private const val TAG = "LivePhotoUnlock"
         private const val PKG_WECHAT = "com.tencent.mm"
         private const val CLS_CORE = "com.motion.core.LivePhotoCore"
+        private const val CLS_CONT = "kotlin.coroutines.Continuation"
+        private const val CLS_PROVIDER = "com.tencent.mm.plugin.recordvideo.jumper.RecordConfigProvider"
+        private const val CLS_PREVIEW_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveImagePreview"
+        private const val CLS_SEND_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveImageSend"
+        private const val CLS_ALBUM_AUTO_CFG = "com.tencent.mm.repairer.config.chatting.RepairerConfigC2CLiveAlbumAutoEnableConfig"
+        private const val CLS_LOCAL_MEDIA_PICKER_UI = "com.tencent.mm.plugin.picker.LocalMediaPickerUI"
+        private const val CLS_CHATTING_PICKER_PROVIDER = "com.tencent.mm.plugin.picker.scene.chatting.ChattingLocalMediaPickerFeatureProvider"
+        private const val EXTRA_PICKER_PROVIDER = "local_media_picker_feature_provider"
+        private const val EXTRA_PICKER_LIVE_MODE = "local_media_picker_live_photo_mode"
+        private const val PKG_STORAGE_PREFIX = "com.tencent.mm.storage."
 
-        /** 实况包装类候选名（多版本混淆映射：8.0.77=wp.b / 8.0.76=qp.b / Play 8.0.72=fq.b） */
-        private val WRAPPER_CANDIDATES = arrayOf("wp.b", "qp.b", "fq.b")
+        /** 合法核心元数据（使包装类 <clinit> 原生校验通过，避免 JSONException 与异常上报） */
+        private const val CORE_META_JSON =
+            "{\"coreVersion\":1,\"sysVersion\":\"1\",\"wechatKey\":\"303e1e50a7e5a84dc261223a0dd6a083\"}"
+
+        /** 快路径候选（均经反射结构二次验证，未命中自动走单趟 DexProbe） */
+        private val WRAPPER_CANDIDATES = arrayOf("iq.b", "wp.b", "qp.b", "fq.b")
+        private val VIEW_GATE_CANDIDATES = arrayOf("aw5.i", "mq5.f", "lo5.f")
+        private val REMUX_CANDIDATES = arrayOf(
+            "s25.b0" to "ih0.e",
+            "ox4.b0" to "nf0.e",
+            "yt4.b0" to "re0.e",
+            "np4.b0" to "ad0.e"
+        )
 
         private const val SP_TINKER_SHARE = "tinker_patch_share_config"
         private const val KEY_BOOTS_INSTALL = "tinker-boots-install-info"
 
         private const val MMKV_CLASS = "com.tencent.mmkv.MMKV"
+        private const val MMKV_MULTI_PROCESS_MODE = 2
         private const val MMKV_REPAIRER = "Repairer"
         private val ALL_REPAIRER_KEYS = arrayOf(
             "RepairerConfig_Chatting_C2C_Live_Preview_V2",
@@ -1144,6 +1096,7 @@ class LivePhotoUnlockHook : XposedModule() {
             "RepairerConfig_SnsSaveLivePhoto",
             "RepairerConfig_SnsPublishLivePhoto",
             "RepairerConfig_SnsCheckSysLivePhoto",
+            "RepairerConfig_SnsLivePhotoPreDownload",
             "RepairerConfig_SnsPreDownloadLivePhoto",
             "RepairerConfig_TextStatus_Gallery_LivePhoto_Enable",
         )
@@ -1158,13 +1111,7 @@ class LivePhotoUnlockHook : XposedModule() {
         private const val EXPT_ID_SEND = 100000
 
         private val PROJECTION = arrayOf("_id", "_data")
-
-        /** 运动照片尾部检测窗口（MP4 一般 1~3 秒，几 MB 内） */
-        private const val TAIL_WINDOW = 12 * 1024 * 1024
-
         private const val VAL_BASE64_ONE = "MQ=="
-
-        /** Intent 脱敏 byte[] 存储的前缀 key */
         private const val PARCEL_BLOB_PREFIX = "__lp_blob_"
 
         private fun exptJson(exptId: Int, key: String): String =
