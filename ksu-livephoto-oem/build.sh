@@ -56,7 +56,7 @@ if [ -z "$LSP_APK" ] || [ ! -f "$LSP_APK" ]; then
     die "missing companion LSP APK; run $REPO_ROOT/gradlew :livephoto-cloud:assembleDebug or set LIVEPHOTO_LSP_APK=/path/to/apk"
 fi
 unzip -tqq "$LSP_APK" >/dev/null 2>&1 || die "invalid companion APK: $LSP_APK"
-unzip -p "$LSP_APK" META-INF/xposed/java_init.list 2>/dev/null | grep -qx "com.ty.livephotocloudunlock.LivePhotoCloudHook" || die "companion APK has unexpected libxposed metadata: $LSP_APK"
+unzip -p "$LSP_APK" META-INF/xposed/java_init.list 2>/dev/null | grep -qx "com.ty.mm.livephoto.cloud.unlock.LivePhotoCloudHook" || die "companion APK has unexpected libxposed metadata: $LSP_APK"
 
 rm -rf -- "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/classes-wrapper" "$BUILD_DIR/classes-stubs" \

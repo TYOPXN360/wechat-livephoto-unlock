@@ -3,12 +3,12 @@ plugins {
 }
 
 android {
-    namespace = "com.ty.livephotocloudunlock"
+    namespace = "com.ty.mm.livephoto.cloud.unlock"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "com.ty.livephotocloudunlock"
+        applicationId = "com.ty.mm.livephoto.cloud.unlock"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

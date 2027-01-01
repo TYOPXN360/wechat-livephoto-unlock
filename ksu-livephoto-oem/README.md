@@ -5,7 +5,7 @@ OEM 实现，而不是 APK 里的桩类。
 
 对于不在微信厂商白名单内的设备，安装脚本会在刷入模块时自动安装
 配套的 LivePhotoCloud libxposed 模块（源码位于 `../livephoto-cloud/`，包名
-`com.ty.livephotocloudunlock`）。这个配套模块只负责一次性写入云控实验项；
+`com.ty.mm.livephoto.cloud.unlock`）。这个配套模块只负责一次性写入云控实验项；
 写入后关闭它的作用域并重启微信即可。本模块自身仍不向微信进程注入 hook。
 
 ## 工作原理
@@ -110,7 +110,7 @@ LIVEPHOTO_LSP_APK=/path/to/livephoto-cloud.apk ANDROID_HOME=/path/to/sdk ./build
 
 安装时 `customize.sh` 会打印厂商检测结果。若不满足微信的厂商/API
 门槛，它会自动执行 `pm install -r` 安装随包的
-`tools/livephoto-cloud.apk`（包名 `com.ty.livephotocloudunlock`），并打印
+`tools/livephoto-cloud.apk`（包名 `com.ty.mm.livephoto.cloud.unlock`），并打印
 一次性使用步骤。自动安装失败时，日志会给出 APK 路径供手动安装。
 3. 验证 classpath 导出文件已经更新：
 
@@ -141,7 +141,7 @@ KSU 模块只补系统 boot classpath，无法修改这段代码，所以非白�
 
 安装阶段 `customize.sh` 会按同样的厂商/API 门槛判断（见下方“兼容性与限制”），
 不满足时自动安装随包附带的 `tools/livephoto-cloud.apk`（包名
-`com.ty.livephotocloudunlock`），并在安装日志中打印以下首次使用步骤：
+`com.ty.mm.livephoto.cloud.unlock`），并在安装日志中打印以下首次使用步骤：
 
 ### 开启飞行模式：首次写入
 

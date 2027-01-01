@@ -2,10 +2,10 @@
 
 本模块与同仓库的 KernelSU boot-classpath 模块 `ksu-livephoto-oem` 配套使用。它不实现 `com.motion.core.LivePhotoCore`，也不替代系统层实况引擎，只负责在微信主进程启动后，把微信本地的实况照片相关实验/修复器开关一次性写成开启，然后依次弹出多条 Toast，提示可以关闭本模块作用域并重启微信。
 
-- 包名：`com.ty.livephotocloudunlock`
+- 包名：`com.ty.mm.livephoto.cloud.unlock`
 - 应用标签：`LivePhotoCloud`
 - 作用域：`com.tencent.mm`
-- 入口：`com.ty.livephotocloudunlock.LivePhotoCloudHook`
+- 入口：`com.ty.mm.livephoto.cloud.unlock.LivePhotoCloudHook`
 - libxposed：`minApiVersion=102`、`targetApiVersion=102`、`staticScope=true`
 - 许可证：GPL-3.0-or-later（仓库根目录的 `LICENSE`）
 

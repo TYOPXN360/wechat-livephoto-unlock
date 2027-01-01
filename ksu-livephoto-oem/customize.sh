@@ -11,7 +11,7 @@ if ! command -v ui_print >/dev/null 2>&1; then
 fi
 
 lp_install_companion() {
-    local lp_apk_id="com.ty.livephotocloudunlock"
+    local lp_apk_id="com.ty.mm.livephoto.cloud.unlock"
     local lp_module_id lp_apk lp_final_apk
     local lp_manufacturer lp_sdk lp_manufacturer_lc
     local lp_need_api lp_supported lp_pm lp_out lp_rc lp_ok lp_tail
@@ -92,7 +92,7 @@ lp_install_companion() {
     else
         ui_print "- 请手动安装 LivePhotoCloud 后，再按以下首次写入流程操作。"
         ui_print "  APK 路径：$lp_final_apk"
-        ui_print "  若已安装过不同签名的 com.ty.livephotocloudunlock，请先卸载旧版。"
+        ui_print "  若已安装过不同签名的 com.ty.mm.livephoto.cloud.unlock，请先卸载旧版。"
     fi
     ui_print "  开启飞行模式：首次写入"
     ui_print "  1. 在 LSPosed/Vector 中启用 LivePhotoCloud，作用域只勾选微信（com.tencent.mm）。"
