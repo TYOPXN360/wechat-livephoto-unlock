@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.mm.livephoto.unlock
 
 import android.app.Application
 import android.content.Context

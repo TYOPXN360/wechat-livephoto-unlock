@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.mm.livephoto.unlock
 
 import org.junit.Test
 import org.junit.Assert.assertEquals

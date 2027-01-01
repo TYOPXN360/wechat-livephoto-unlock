@@ -1,4 +1,4 @@
-package me.livephoto.assist
+package com.ty.mm.livephoto.unlock
 
 import android.media.MediaCrypto
 import android.media.MediaFormat

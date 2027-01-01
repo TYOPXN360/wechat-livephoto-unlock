@@ -4,12 +4,12 @@ plugins {
 
 // 签名通过环境变量 KS_FILE / KS_PASS / KS_ALIAS 配置，默认读取项目根目录 ../release.keystore
 android {
-    namespace = "me.livephoto.assist"
+    namespace = "com.ty.mm.livephoto.unlock"
     compileSdk = 36
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "me.livephoto.assist"
+        applicationId = "com.ty.mm.livephoto.unlock"
         minSdk = 26
         targetSdk = 36
         versionCode = 56
