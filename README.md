@@ -4,6 +4,15 @@
 
 ---
 
+## 🔧 v2.17.0 更新
+
+- 模块包名/applicationId 改为 `com.ty.wechatlivephotounlock`。
+- `compileSdk` / `targetSdk` 升级到 Android 17（API 37），build-tools 升级到 37.0.0。
+- 新增 MediaProvider 分支（实验性）：只对微信调用方补齐 Oplus 私有 `o_*` 列；微信 hook 分支保留。
+- libxposed API 102 改为随仓库附带，构建不再依赖 Maven 解析。
+
+---
+
 ## ✨ 更新内容（v2.12.0 – v2.16.1）
 
 1. **彻底修复微信 8.0.81 启动卡死 ANR / 闪退**
@@ -54,11 +63,27 @@
 
 ## 📦 安装使用
 
+本模块包名为 `com.ty.wechatlivephotounlock`。如已安装旧包名 `me.livephoto.assist`，请先卸载，避免 LSPosed 中出现两个同名模块。
+
+### 微信 hook 模式（默认）
+
 1. 安装本仓库 Release 中的 APK（或自行构建）
 2. 打开 **LSPosed 管理器** → 启用 **LivePhotoUnlock**
 3. 作用域**仅勾选微信（`com.tencent.mm`）**
 4. 强行停止微信并重新打开即可生效
 5. 微信后续升级大版本前，建议先在 LSPosed 中临时关闭本模块
+
+### MediaProvider 模式（实验性）
+
+1. 在 LSPosed 中启用 **LivePhotoUnlock**
+2. 作用域只勾选承载 MediaProvider 的包，**不要勾选微信**：
+   - `com.google.android.providers.media.module`
+   - `com.android.providers.media.module`
+   - `com.android.providers.media`
+3. 该模式只对 `com.tencent.mm` 调用方返回 Oplus 私有 `o_*` 列，其他 App 的查询原样放行
+4. 它只解决 MediaProvider 缺列这一层；**不解决** OxygenOS 全球版微信进程内的 `isDeviceSupport` / `initCore` 门闩，该层需要另行处理
+
+> 微信 hook 模式与 MediaProvider 模式按需选择作用域即可，不要同时勾选两类作用域。
 
 ---
 
@@ -68,6 +93,7 @@
 # 环境要求：JDK 21、Android SDK（compileSdk 37 / buildTools 37.0.0）
 # 1. 配置 local.properties：sdk.dir=/path/to/android-sdk
 # 2. 准备签名 keystore（可通过环境变量 KS_FILE / KS_PASS / KS_ALIAS 指定）
+# libxposed API 102 已随仓库附带在 app/libs/libxposed-api-102.0.0.jar，无需额外下载
 
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
 ```

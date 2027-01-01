@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.17.0 (2027-01-01)
+
+**包名 / 目标 API 更新 + MediaProvider 侧 Oplus 列兼容分支。**
+
+- **包名更新**：`namespace` 与 `applicationId` 改为 `com.ty.wechatlivephotounlock`；旧包名 `me.livephoto.assist` 不再使用。
+- **目标 API 升级**：`compileSdk` / `targetSdk` 升级到 Android 17（API 37），build-tools 37.0.0。
+- **新增 MediaProvider 分支**：只对微信（`com.tencent.mm`）调用方补齐 Oplus 私有列 `o_is_live_photo` / `o_video_width` / `o_video_height` / `o_video_size` / `o_video_duration` / `o_cover_time_stamps`；其他调用方与其他查询原样放行。微信进程内的 hook 分支保留。
+- **离线构建**：libxposed API 102 以 `app/libs/libxposed-api-102.0.0.jar` 随仓库附带，构建不再依赖 Maven 网络解析。
+
+---
+
 ## v2.16.1 (2027-01-01)
 
 **适配微信新版聊天相册（`LocalMediaPickerUI`）+ 朋友圈相册预览零闪烁 + 导出实况图支持 Google 相册原生播放。**
