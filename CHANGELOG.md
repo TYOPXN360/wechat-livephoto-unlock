@@ -1,5 +1,83 @@
 # Changelog
 
+## v2.16.1 (2027-01-01)
+
+**适配微信新版聊天相册（`LocalMediaPickerUI`）+ 朋友圈相册预览零闪烁 + 导出实况图支持 Google 相册原生播放。**
+
+- **修复新版聊天相册看不到实况图 / 无角标**：hook `RepairerConfigC2CLiveImageSend` 与 `RepairerConfigC2CLiveAlbumAutoEnableConfig` 默认值，并在 `LocalMediaPickerUI.onCreate` 兜底放行 `local_media_picker_live_photo_mode = ENABLED_AUTO`，避免云控覆盖导致聊天相册跳过实况扫描。
+- **新增新版聊天相册预览自动播放一次**：适配 `LocalMediaPreviewUI`（`v14.y`），点开或左右切页自动播放一次（不循环），滑走或销毁自动取消待播任务。
+- **修复朋友圈发动态相册预览实况图闪烁**：`PixelVideoHelper` 的 `SurfaceView` 切换逻辑从黑名单改为严格白名单，仅对普通视频播放器（聊天视频、历史视频、收藏视频）生效，彻底排除 `ImagePreviewUI` / `LocalMediaPreviewUI` 及全部实况图播放器。
+- **修复保存的实况图在 Google 相册不会动**：`LivePhotoMedia.streamConcat` 导出拼接时自动往 JPEG 头部注入标准 **Google Motion Photo 1.0 XMP** 元数据（保留 Exif、剥离过期 MotionPhoto XMP、精确写入追加 MP4 的 `Item:Length`），保存后在 Google 相册及各系统相册均可直接识别播放。
+
+---
+
+## v2.16.0 (2026-12-31)
+
+**上架 LSPosed 官方仓库 + 聊天实况播放零闪烁 + 历史图片宫格实况角标 + 流畅度优化。**
+
+- **包名规范化**：`applicationId` 改为 `io.github.livephotounlock.next`，正式接入 Xposed Module Repository，支持 LSPosed 管理器在线接收更新。
+- **修复聊天点开实况图闪烁**：`PixelVideoHelper` 排除实况图播放器（`nc1` / `com.tencent.mm.player` / `cs3`），保留其 `TextureView` 无缝过渡，避免 `SurfaceView` 挖洞黑闪；普通视频与 HDR 视频继续走 `SurfaceView`（不发白）。
+- **新增聊天「图片与视频」历史宫格实况角标**：适配 `MsgHistoryGalleryUI`（`o61.mb` + `yq5.f2` + `pq5.j0`），宫格缩略图叠加「实况」胶囊角标，复用自动隐藏不残留。
+- **流畅度优化**：聊天窗口与历史宫格共享 1024 条 `msgId` 内存 LRU 缓存避免反复正则解析 XML；自动播放增加 220ms 过渡延迟并在滑走（`l()`）/ 回收（`recycle()`）时自动取消未触发任务。
+
+---
+
+## v2.15.0 (2026-12-30)
+
+**实况照片点开自动播放一次（不循环）。**
+
+- 新增 `LivePhotoAutoPlay`：支持朋友圈（`FlexibleLivePhotoView`）、好友/群聊（`aw5.m0`）及聊天记录画廊（`sq5.e2`），点开或左右滑动切换时自动播放一次并停止。
+
+---
+
+## v2.14.2 (2026-12-30)
+
+**彻底修复 Pixel 普通 SDR 视频在微信聊天内播放发白。**
+
+- 在 `ThumbPlayerViewContainer` 中默认切换至 `ThumbPlayerSurfaceView` 走系统 HWC 渲染，解决 Pixel 相机 `BT.709 Full Range` 视频走 `TextureView` 发白泛灰问题，HDR 视频继续保持正常原色彩高亮；清理多余运行日志。
+
+---
+
+## v2.14.0 – v2.14.1 (2026-12-30)
+
+**朋友圈与好友/群聊缩略图直接显示「实况」角标。**
+
+- 新增 `TimelineLiveBadge`：朋友圈时间线单图（`vo.e`）、多图逐张（`vo.g`）、多图批量（`vo.h`）直接显示微信自带实况角标；好友/群聊图片气泡（`ChattingImgMvvmView.setItemTag`）解析消息 XML（兼容子元素与属性格式），左上角叠加轻量级「实况」胶囊角标。
+
+---
+
+## v2.13.0 (2026-12-30)
+
+**Pixel / Android 17 视频适配（针对微信 8.0.81）。**
+
+- **修复 Pixel 相机视频在微信内播放发白**：忽略 ThumbPlayer 锐化参数并为 Surface 解码器请求 SDR 色彩转换，不影响微信自带 HDR 渲染。
+- **修复 Android 17 发送视频失败（红色感叹号 / 卡 1%、99%）**：软编（HEVC）时微信创建的无消费 dummy Surface 会令 `eglSwapBuffers` 阻塞，导致 30 秒超时；现对该 dummy Surface 的 `swapBuffers` 直接放行。
+- 实况的包装类 `b()` 校验（时长 / 比例 ratio error）继续放行。
+- 新增 GitHub Actions：推送 `v*` 标签自动构建并发布 APK。
+- 移除所有诊断日志，保持低风险。
+
+---
+
+## v2.12.1 (2026-12-30)
+
+**修复微信 8.0.81 朋友圈实况发表失败（“未能发表，轻触以再次尝试”）。**
+
+- 朋友圈草稿目录（`MultiPicFileHelper`）中的封面图 `pre_temp_sns_live_photo<md5>` 不带 `.jpg` 后缀，原 `ensureThumbFile` 漏扫导致缩略图未生成、CDN `field_thumbpath` 缺失。
+- 改为按 JPEG 魔数（`FF D8`）扫描草稿目录并自动缩放到 ≤ 960px 输出纯 JPEG 缩略图，同时增加 `MediaMetadataRetriever` 抽首帧兜底，确保缩略图必然生成且体积合规。
+
+---
+
+## v2.12.0 (2026-12-30)
+
+**适配微信 8.0.81（v3240）、修复启动卡死 ANR、全面优化相册打开速度。**
+
+- **修复 8.0.81 启动死锁 ANR**：移除主动重调 `MMKV.initialize(ctx)`，等待微信完成初始化后再以多进程模式打开；移除对 `MMKV.mmkvWithID` 全部重载的高频 Hook。
+- **修复 8.0.81 聊天查看门控与误 Hook**：`DexProbe` 泛化 `com.tencent.mm.storage.*` 并关联 `RepairerConfigC2CLiveImagePreview` 所在 dex，精准定位 `aw5.i`，消除误 Hook `lo5.f.a()V`（`AnimOutAction`）；反射快路径 + 单趟 `probeAll` 将冷启动探测从 ~2 秒降到毫秒级。
+- **解决打开相册加载慢**：新增 `LivePhotoMedia`（内存 LRU 缓存、跳过 PNG/GIF/WebP、头部 XMP 偏移直查、普通 JPEG `FF D9` 尾标秒排、修复 HEIC 误判、批量并发扫描与 64KB 流式提取/导出）。
+- 补齐 `RepairerConfig_SnsLivePhotoPreDownload`，`getCoreMetaData()` 返回合法元数据 JSON，精简日志且不在微信目录落盘缓存。
+
+---
+
 ## v2.11.1 (2026-09-13)
 
 **修正 `b(msg)` 语义反转 + `q1.B` 静态开关直置 + `iu.l1` 责任判定日志。**

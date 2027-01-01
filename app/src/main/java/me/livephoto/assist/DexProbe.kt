@@ -3,69 +3,86 @@ package me.livephoto.assist
 import java.util.zip.ZipFile
 
 /**
- * 运行时 dex 结构探测：不依赖混淆类名，按方法签名特征定位 remux worker。
+ * 运行时 dex 结构探测：不依赖混淆类名，按字段与方法签名特征定位：
+ *  - wrapper：持有 LivePhotoCore 类型字段的类（8.0.77=wp.b / Play 8.0.72=fq.b / 8.0.81=iq.b）
+ *  - viewGate：聊天实况查看门控，同类同时声明 `a()Z` 与 `b(com.tencent.mm.storage.*)Z`
+ *              （3141=lo5.f / 3180=mq5.f / 8.0.81=aw5.i）
+ *  - remux worker：同类同时声明
+ *      聊天  (String,String,String,..,Continuation)->Object  （Vi / mh / dj / Tj）
+ *      SNS   (RecordConfigProvider,Continuation)->Object      （Ui / vh / cj / Sj）
+ *    及其同 dex 内的 (ZI) 构造器结果类（re0.e / ad0.e / nf0.e / ih0.e）
  *
- * 特征（8.0.77 / Play 8.0.72 / 8.0.78 三版静态验证）：
- *  - remux worker：同一个类同时声明
- *      聊天  (String,String,String,..,Continuation)->Object   （Vi / mh / dj）
- *      SNS   (RecordConfigProvider,Continuation)->Object       （Ui / vh / cj）
- *  - remux 结果类：worker 同 dex 内的 (ZI) 构造器类，同名 e 优先（re0.e / ad0.e / nf0.e）
- *
- * 只读 ZipFile + dex 方法表，不加载类；微信进程启动时一次性调用。
+ * 单趟扫描 ZipFile + dex 表，不加载类；避免冷启动重复解压 180MB+ dex。
  */
 internal object DexProbe {
 
     data class Remux(val worker: String, val chat: String, val sns: String, val result: String)
 
+    data class AllTargets(
+        val wrapper: String? = null,
+        val viewGate: String? = null,
+        val remux: Remux? = null
+    )
+
+    private const val CORE = "Lcom/motion/core/LivePhotoCore;"
     private const val CONT = "Lkotlin/coroutines/Continuation;"
     private const val PROVIDER = "Lcom/tencent/mm/plugin/recordvideo/jumper/RecordConfigProvider;"
+    private const val PREVIEW_CFG = "Lcom/tencent/mm/repairer/config/chatting/RepairerConfigC2CLiveImagePreview;"
+    private const val STORAGE_PREFIX = "Lcom/tencent/mm/storage/"
 
-    fun findRemux(apkPath: String): Remux? {
+    /** 单趟扫描 APK，仅探测尚未命中的目标，全部找到即提前结束 */
+    fun probeAll(
+        apkPath: String,
+        needWrapper: Boolean = true,
+        needViewGate: Boolean = true,
+        needRemux: Boolean = true
+    ): AllTargets {
+        if (apkPath.isEmpty() || (!needWrapper && !needViewGate && !needRemux)) return AllTargets()
+        var wrapper: String? = null
+        var viewGateStrong: String? = null
+        var viewGateWeak: String? = null
+        var remux: Remux? = null
+
         ZipFile(apkPath).use { zip ->
-            for (e in zip.entries()) {
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement()
                 val n = e.name
                 if (!n.startsWith("classes") || !n.endsWith(".dex")) continue
                 val bytes = zip.getInputStream(e).use { it.readBytes() }
-                findInDex(bytes)?.let { return it }
+                val dex = ParsedDex.parse(bytes) ?: continue
+
+                if (needWrapper && wrapper == null) {
+                    wrapper = findWrapperInParsed(dex)
+                }
+                if (needViewGate && viewGateStrong == null) {
+                    val (strong, weak) = findViewGateInParsed(dex)
+                    if (strong != null) viewGateStrong = strong
+                    else if (viewGateWeak == null && weak != null) viewGateWeak = weak
+                }
+                if (needRemux && remux == null) {
+                    remux = findRemuxInParsed(dex)
+                }
+
+                val wDone = !needWrapper || wrapper != null
+                val gDone = !needViewGate || viewGateStrong != null
+                val rDone = !needRemux || remux != null
+                if (wDone && gDone && rDone) break
             }
         }
-        return null
+        return AllTargets(wrapper, viewGateStrong ?: viewGateWeak, remux)
     }
 
-    /**
-     * 结构探测实况包装类：field_ids 表中「类型为 LivePhotoCore 的静态字段」的宿主类。
-     * 8.0.77=wp.b / Play 8.0.72=fq.b / 8.0.78=wp.b。
-     */
-    fun findWrapper(apkPath: String): String? {
-        ZipFile(apkPath).use { zip ->
-            for (e in zip.entries()) {
-                val n = e.name
-                if (!n.startsWith("classes") || !n.endsWith(".dex")) continue
-                val bytes = zip.getInputStream(e).use { it.readBytes() }
-                findWrapperInDex(bytes)?.let { return it }
-            }
-        }
-        return null
-    }
+    fun findRemux(apkPath: String): Remux? =
+        probeAll(apkPath, needWrapper = false, needViewGate = false, needRemux = true).remux
 
-    /**
-     * 结构探测聊天查看门控：同类同时声明 `a()Z`（总开关）+ `b(e9)msg -> Z`（单条消息）。
-     * 3141=lo5.f / 3180=mq5.f（类名漂移，结构稳定）。返回 dotted 类名，找不到返回 null。
-     * 纯 dex 扫描；调用方再用最终 classloader 反射（ponytail：不缓存，进来就是新进程）。
-     */
-    fun findViewGate(apkPath: String): String? {
-        ZipFile(apkPath).use { zip ->
-            for (e in zip.entries()) {
-                val n = e.name
-                if (!n.startsWith("classes") || !n.endsWith(".dex")) continue
-                val bytes = zip.getInputStream(e).use { it.readBytes() }
-                findViewGateInDex(bytes)?.let { return it }
-            }
-        }
-        return null
-    }
+    fun findWrapper(apkPath: String): String? =
+        probeAll(apkPath, needWrapper = true, needViewGate = false, needRemux = false).wrapper
 
-    // ---------- 最小 dex 解析：string/type/proto/method 四张表 ----------
+    fun findViewGate(apkPath: String): String? =
+        probeAll(apkPath, needWrapper = false, needViewGate = true, needRemux = false).viewGate
+
+    // ---------- 最小 dex 解析：string/type/proto/field/method 表（懒解码字符串） ----------
 
     private class Reader(val b: ByteArray) {
         fun u4(p: Int): Int =
@@ -90,120 +107,178 @@ internal object DexProbe {
                 val x = b[p].toInt() and 0xff; p++
                 when {
                     x < 0x80 -> if (x != 0) sb.append(x.toChar())
-                    x and 0xe0 == 0xc0 -> { val y = b[p].toInt() and 0xff; p++; sb.append(((x and 0x1f) shl 6 or (y and 0x3f)).toChar()) }
-                    else -> { val y = b[p].toInt() and 0xff; p++; val z = b[p].toInt() and 0xff; p++; sb.append(((x and 0x0f) shl 12 or (y and 0x3f) shl 6 or (z and 0x3f)).toChar()) }
+                    x and 0xe0 == 0xc0 -> {
+                        val y = b[p].toInt() and 0xff; p++
+                        sb.append(((x and 0x1f) shl 6 or (y and 0x3f)).toChar())
+                    }
+                    else -> {
+                        val y = b[p].toInt() and 0xff; p++
+                        val z = b[p].toInt() and 0xff; p++
+                        sb.append(((x and 0x0f) shl 12 or (y and 0x3f) shl 6 or (z and 0x3f)).toChar())
+                    }
                 }
             }
             return sb.toString()
         }
     }
 
-    /** 在单个 dex 中找同时具备聊天+SNS 签名的类；找不到返回 null */
-    internal fun findInDex(b: ByteArray): Remux? {
-        if (b.size < 0x70) return null
-        val r = Reader(b)
-        val strSize = r.u4(0x38); val strOff = r.u4(0x3c)
-        val typeSize = r.u4(0x40); val typeOff = r.u4(0x44)
-        val protoSize = r.u4(0x48); val protoOff = r.u4(0x4c)
-        val methodSize = r.u4(0x58); val methodOff = r.u4(0x5c)
-        if (strSize <= 0 || strSize > 5_000_000 || typeSize > 1_000_000 || protoSize > 1_000_000 || methodSize > 5_000_000) return null
-        val strData = IntArray(strSize) { k -> r.u4(strOff + 4 * k) }
-        val types = Array(typeSize) { k -> r.mutf8(r.u4(typeOff + 4 * k), strData) }
-        val protoParams = Array(protoSize) { k ->
-            val listOff = r.u4(protoOff + 12 * k + 8)
-            if (listOff == 0) emptyList()
-            else List(r.u4(listOff)) { j -> types[r.u2(listOff + 4 + 2 * j)] }
-        }
-        val protoRet = Array(protoSize) { k -> types[r.u4(protoOff + 12 * k + 4)] }
+    private class ParsedDex(
+        val r: Reader,
+        val strData: IntArray,
+        val types: Array<String>,
+        val protoSize: Int,
+        val protoOff: Int,
+        val fieldSize: Int,
+        val fieldOff: Int,
+        val methodSize: Int,
+        val methodOff: Int
+    ) {
+        private var cachedProtoParams: Array<List<String>>? = null
+        private var cachedProtoRet: Array<String>? = null
 
-        // 类 -> (聊天方法名, SNS 方法名, 聊天签名第 4 参类型)
-        data class Sig(var chat: String? = null, var sns: String? = null, var chatArg4: String? = null)
-        val sigs = HashMap<String, Sig>()
-        for (k in 0 until methodSize) {
-            val o = methodOff + 8 * k
-            val cls = types.getOrNull(r.u2(o)) ?: continue
-            if (!cls.startsWith("L") || !cls.contains('/')) continue
-            val pi = r.u2(o + 2)
-            val params = protoParams.getOrNull(pi) ?: continue
-            val ret = protoRet.getOrNull(pi) ?: continue
-            if (ret != "Ljava/lang/Object;") continue
-            val name = r.mutf8(r.u4(o + 4), strData)
-            val s = sigs.getOrPut(cls) { Sig() }
-            if (params.size >= 4 && params[0] == "Ljava/lang/String;" && params[1] == "Ljava/lang/String;" &&
-                params[2] == "Ljava/lang/String;" && params.last() == CONT
-            ) { s.chat = name; s.chatArg4 = params[3] }
-            if (params.size == 2 && params[0] == PROVIDER && params[1] == CONT) s.sns = name
+        fun protoParams(): Array<List<String>> {
+            cachedProtoParams?.let { return it }
+            val arr = Array(protoSize) { k ->
+                val listOff = r.u4(protoOff + 12 * k + 8)
+                if (listOff == 0) emptyList()
+                else List(r.u4(listOff)) { j -> types[r.u2(listOff + 4 + 2 * j)] }
+            }
+            cachedProtoParams = arr
+            return arr
         }
-        val hit = sigs.entries.firstOrNull { it.value.chat != null && it.value.sns != null } ?: return null
-        val (cls, s) = hit
-        // 结果类由 worker 在同一 dex 内 new-instance 构造（np4.b0.mh→ad0/e、yt4.b0.Vi→re0/e、ox4.b0.dj→nf0/e），
-        // 故只需在本 dex 内找 (ZI) 构造器类；同 dex 可能不止一个，同名 e 优先
-        val zi = ArrayList<String>()
-        for (k in 0 until methodSize) {
-            val o = methodOff + 8 * k
-            if (r.mutf8(r.u4(o + 4), strData) != "<init>") continue
-            val pp = protoParams.getOrNull(r.u2(o + 2)) ?: continue
-            if (pp.size == 2 && pp[0] == "Z" && pp[1] == "I") types.getOrNull(r.u2(o))?.let { zi.add(it) }
+
+        fun protoRet(): Array<String> {
+            cachedProtoRet?.let { return it }
+            val arr = Array(protoSize) { k -> types[r.u4(protoOff + 12 * k + 4)] }
+            cachedProtoRet = arr
+            return arr
         }
-        val result = (zi.firstOrNull { it.endsWith("/e;") } ?: zi.firstOrNull() ?: "").drop(1).dropLast(1).replace('/', '.')
-        return Remux(cls.drop(1).dropLast(1).replace('/', '.'), s.chat!!, s.sns!!, result)
+
+        fun str(idx: Int): String = r.mutf8(idx, strData)
+
+        companion object {
+            fun parse(b: ByteArray): ParsedDex? {
+                if (b.size < 0x70) return null
+                val r = Reader(b)
+                val strSize = r.u4(0x38); val strOff = r.u4(0x3c)
+                val typeSize = r.u4(0x40); val typeOff = r.u4(0x44)
+                val protoSize = r.u4(0x48); val protoOff = r.u4(0x4c)
+                val fieldSize = r.u4(0x50); val fieldOff = r.u4(0x54)
+                val methodSize = r.u4(0x58); val methodOff = r.u4(0x5c)
+                if (strSize <= 0 || strSize > 5_000_000 || typeSize > 1_000_000 ||
+                    protoSize > 1_000_000 || fieldSize > 3_000_000 || methodSize > 5_000_000
+                ) return null
+                val strData = IntArray(strSize) { k -> r.u4(strOff + 4 * k) }
+                val types = Array(typeSize) { k -> r.mutf8(r.u4(typeOff + 4 * k), strData) }
+                return ParsedDex(r, strData, types, protoSize, protoOff, fieldSize, fieldOff, methodSize, methodOff)
+            }
+        }
     }
 
-    private const val MSG = "Lcom/tencent/mm/storage/e9;"
+    internal fun findInDex(b: ByteArray): Remux? = ParsedDex.parse(b)?.let { findRemuxInParsed(it) }
 
-    /** 在单个 dex 中找「a()Z + b(e9)Z 同类」= 聊天查看门控（3141=lo5.f / 3180=mq5.f） */
-    internal fun findViewGateInDex(b: ByteArray): String? {
-        if (b.size < 0x70) return null
-        val r = Reader(b)
-        val strSize = r.u4(0x38); val strOff = r.u4(0x3c)
-        val typeSize = r.u4(0x40); val typeOff = r.u4(0x44)
-        val protoSize = r.u4(0x48); val protoOff = r.u4(0x4c)
-        val methodSize = r.u4(0x58); val methodOff = r.u4(0x5c)
-        if (strSize <= 0 || strSize > 5_000_000 || typeSize > 1_000_000 || protoSize > 1_000_000 || methodSize > 5_000_000) return null
-        val strData = IntArray(strSize) { k -> r.u4(strOff + 4 * k) }
-        val types = Array(typeSize) { k -> r.mutf8(r.u4(typeOff + 4 * k), strData) }
-        val protoParams = Array(protoSize) { k ->
-            val listOff = r.u4(protoOff + 12 * k + 8)
-            if (listOff == 0) emptyList()
-            else List(r.u4(listOff)) { j -> types[r.u2(listOff + 4 + 2 * j)] }
-        }
-        val protoRet = Array(protoSize) { k -> types[r.u4(protoOff + 12 * k + 4)] }
-        val hasA = HashSet<String>(); val hasB = HashSet<String>()
-        for (k in 0 until methodSize) {
-            val o = methodOff + 8 * k
-            val cls = types.getOrNull(r.u2(o)) ?: continue
-            if (!cls.startsWith("L") || !cls.contains('/')) continue
-            val pi = r.u2(o + 2)
-            val params = protoParams.getOrNull(pi) ?: continue
-            if (protoRet.getOrNull(pi) != "Z") continue
-            val name = r.mutf8(r.u4(o + 4), strData)
-            if (name == "a" && params.isEmpty()) hasA.add(cls)
-            if (name == "b" && params.size == 1 && params[0] == MSG) hasB.add(cls)
-        }
-        // 短名混淆类优先（门控都是两段短名），都不是则任取交集
-        val hit = hasA.intersect(hasB)
-        val pick = hit.firstOrNull { it.count { c -> c == '/' } == 1 && it.length < 10 }
-            ?: hit.firstOrNull() ?: return null
-        return pick.drop(1).dropLast(1).replace('/', '.')
-    }
+    internal fun findViewGateInDex(b: ByteArray): String? =
+        ParsedDex.parse(b)?.let { val (s, w) = findViewGateInParsed(it); s ?: w }
 
-    /** 在单个 dex 中找「持有 LivePhotoCore 类型字段的类」（字段静态与否在运行时校验） */
-    internal fun findWrapperInDex(b: ByteArray): String? {
-        if (b.size < 0x70) return null
-        val r = Reader(b)
-        val strSize = r.u4(0x38); val strOff = r.u4(0x3c)
-        val typeSize = r.u4(0x40); val typeOff = r.u4(0x44)
-        val fieldSize = r.u4(0x50); val fieldOff = r.u4(0x54)
-        if (strSize <= 0 || strSize > 5_000_000 || typeSize > 1_000_000 || fieldSize > 3_000_000) return null
-        val strData = IntArray(strSize) { k -> r.u4(strOff + 4 * k) }
-        val types = Array(typeSize) { k -> r.mutf8(r.u4(typeOff + 4 * k), strData) }
-        for (k in 0 until fieldSize) {
-            val o = fieldOff + 8 * k
-            val owner = types.getOrNull(r.u2(o)) ?: continue
-            if (types.getOrNull(r.u2(o + 2)) == "Lcom/motion/core/LivePhotoCore;" && owner.startsWith("L")) {
+    internal fun findWrapperInDex(b: ByteArray): String? = ParsedDex.parse(b)?.let { findWrapperInParsed(it) }
+
+    private fun findWrapperInParsed(d: ParsedDex): String? {
+        if (!d.types.contains(CORE)) return null
+        val r = d.r
+        for (k in 0 until d.fieldSize) {
+            val o = d.fieldOff + 8 * k
+            val owner = d.types.getOrNull(r.u2(o)) ?: continue
+            if (d.types.getOrNull(r.u2(o + 2)) == CORE && owner.startsWith("L")) {
                 return owner.drop(1).dropLast(1).replace('/', '.')
             }
         }
         return null
+    }
+
+    private fun findRemuxInParsed(d: ParsedDex): Remux? {
+        // 快速过滤：同 dex 必须引用 RecordConfigProvider 和 Continuation
+        if (!d.types.contains(PROVIDER) || !d.types.contains(CONT)) return null
+        val r = d.r
+        val protoParams = d.protoParams()
+        val protoRet = d.protoRet()
+
+        data class Sig(var chat: String? = null, var sns: String? = null)
+        val sigs = HashMap<String, Sig>()
+        for (k in 0 until d.methodSize) {
+            val o = d.methodOff + 8 * k
+            val cls = d.types.getOrNull(r.u2(o)) ?: continue
+            if (!cls.startsWith("L") || !cls.contains('/')) continue
+            val pi = r.u2(o + 2)
+            val ret = protoRet.getOrNull(pi) ?: continue
+            if (ret != "Ljava/lang/Object;") continue
+            val params = protoParams.getOrNull(pi) ?: continue
+            val isChat = params.size >= 4 && params[0] == "Ljava/lang/String;" &&
+                params[1] == "Ljava/lang/String;" && params[2] == "Ljava/lang/String;" &&
+                params.last() == CONT
+            val isSns = params.size == 2 && params[0] == PROVIDER && params[1] == CONT
+            if (!isChat && !isSns) continue
+            val name = d.str(r.u4(o + 4))
+            val s = sigs.getOrPut(cls) { Sig() }
+            if (isChat) s.chat = name
+            if (isSns) s.sns = name
+        }
+        val hit = sigs.entries.firstOrNull { it.value.chat != null && it.value.sns != null } ?: return null
+        val (cls, s) = hit
+        val zi = ArrayList<String>()
+        for (k in 0 until d.methodSize) {
+            val o = d.methodOff + 8 * k
+            val pp = protoParams.getOrNull(r.u2(o + 2)) ?: continue
+            if (pp.size == 2 && pp[0] == "Z" && pp[1] == "I" && d.str(r.u4(o + 4)) == "<init>") {
+                d.types.getOrNull(r.u2(o))?.let { zi.add(it) }
+            }
+        }
+        val result = (zi.firstOrNull { it.endsWith("/e;") } ?: zi.firstOrNull() ?: "")
+            .drop(1).dropLast(1).replace('/', '.')
+        return Remux(cls.drop(1).dropLast(1).replace('/', '.'), s.chat!!, s.sns!!, result)
+    }
+
+    /**
+     * 返回 Pair(强命中, 弱命中)：
+     *  - 同类同时声明 `a()Z` 与 `b(Lcom/tencent/mm/storage/<short>;)Z` 且类为两段短名混淆类（如 aw5/i、mq5/f、lo5/f）
+     *  - 若同 dex 同时引用 RepairerConfigC2CLiveImagePreview 则为强命中，直接锁定；避免跨 dex 误命中无关类。
+     */
+    private fun findViewGateInParsed(d: ParsedDex): Pair<String?, String?> {
+        val hasPreviewCfg = d.types.contains(PREVIEW_CFG)
+        val hasStorageMsg = d.types.any { isStorageMsgType(it) }
+        if (!hasStorageMsg) return null to null
+
+        val r = d.r
+        val protoParams = d.protoParams()
+        val protoRet = d.protoRet()
+        val hasA = HashSet<String>()
+        val hasB = HashSet<String>()
+        for (k in 0 until d.methodSize) {
+            val o = d.methodOff + 8 * k
+            val cls = d.types.getOrNull(r.u2(o)) ?: continue
+            if (!isShortObfuscatedClass(cls)) continue
+            val pi = r.u2(o + 2)
+            if (protoRet.getOrNull(pi) != "Z") continue
+            val params = protoParams.getOrNull(pi) ?: continue
+            if (params.isEmpty()) {
+                if (d.str(r.u4(o + 4)) == "a") hasA.add(cls)
+            } else if (params.size == 1 && isStorageMsgType(params[0])) {
+                if (d.str(r.u4(o + 4)) == "b") hasB.add(cls)
+            }
+        }
+        val pick = hasA.intersect(hasB).firstOrNull() ?: return null to null
+        val dotted = pick.drop(1).dropLast(1).replace('/', '.')
+        return if (hasPreviewCfg) dotted to null else null to dotted
+    }
+
+    private fun isStorageMsgType(desc: String): Boolean {
+        if (!desc.startsWith(STORAGE_PREFIX) || !desc.endsWith(";")) return false
+        val simple = desc.substring(STORAGE_PREFIX.length, desc.length - 1)
+        return simple.isNotEmpty() && !simple.contains('/') && simple.length <= 4
+    }
+
+    private fun isShortObfuscatedClass(desc: String): Boolean {
+        if (!desc.startsWith("L") || !desc.endsWith(";") || desc.length >= 12) return false
+        val slash = desc.indexOf('/')
+        return slash in 2 until (desc.length - 2) && desc.indexOf('/', slash + 1) < 0
     }
 }
